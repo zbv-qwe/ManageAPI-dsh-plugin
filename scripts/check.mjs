@@ -406,10 +406,10 @@ try {
     } else {
       fail('写入失败只记 profileError', '没找到')
     }
-    if (/profileDeclared: outcome\.reason === 'refreshed' \? 'refreshed' : 'created'/.test(idxSrc)) {
-      ok('health 能区分 created / refreshed')
+    if (/profileDeclared: String\(outcome\.reason \|\| 'created'\)/.test(idxSrc)) {
+      ok('health 直接反映 created / refreshed / repaired')
     } else {
-      fail('health 能区分 created / refreshed', '没找到')
+      fail('health 反映写入原因', '没找到')
     }
     if (/取模型清单失败：/.test(idxSrc)) ok('拉取模型清单失败时软降级（记 skipped + 原因）')
     else fail('拉取模型清单失败时软降级', '没找到')
@@ -419,11 +419,11 @@ try {
     const cmdSrc = await readFile(join(root, 'lib', 'commands.js'), 'utf8')
     if (/sub === 'sync-models'/.test(cmdSrc)) ok('有 /manage sync-models 刷新命令')
     else fail('有 /manage sync-models 刷新命令', '没找到')
-    if (/force && existing && typeof existing === 'object'/.test(idxSrc)
-      && /\{ \.\.\.existing, models \}/.test(idxSrc)) {
-      ok('刷新是幂等的：只换 models，保留用户改过的显示名/地址/凭据变量')
+    // 重写规则收敛到 providerProfilePatch 一处（index 不再另写 force 分支）
+    if (/force: force === true,/.test(idxSrc) && !/\{ \.\.\.existing, models \}/.test(idxSrc)) {
+      ok('重写判定收敛在 providerProfilePatch（index 不另写一份）')
     } else {
-      fail('刷新只换 models 保留其它字段', '没找到')
+      fail('重写判定收敛', '没找到')
     }
     if (/syncProfile: \(\) =>/.test(idxSrc)) ok('命令拿到的是 getter（不早于 adapter 初始化）')
     else fail('命令拿到的是 getter', '没找到')
@@ -546,6 +546,63 @@ try {
     const sameIds = JSON.stringify(expanded.map((m) => m.id)) === JSON.stringify(written.map((m) => m.id))
     if (sameIds) ok('写入的 id 序列与 adapter.listModels() 完全一致')
     else fail('写入 id 与 adapter.listModels 一致', '')
+
+    // force 刷新：重建成规范形状 → 不含 apiKeyEnv、保留用户改过的 displayName、models 用展开清单
+    const legacy = {
+      'dsh-manage-api': {
+        displayName: '我改过的名字',
+        api: 'openai-completions',
+        baseURL: 'http://127.0.0.1:9999/v1',
+        apiKeyEnv: 'MANAGE_API_API_KEY',
+        models: [{ id: 'auto', name: 'auto' }],
+      },
+    }
+    const forced = providerProfilePatch({
+      currentProviders: legacy,
+      provider: 'dsh-manage-api',
+      baseURL: 'http://127.0.0.1:4319/v1',
+      models: expanded.map((m) => ({ id: m.id, name: m.name })),
+      force: true,
+    })
+    const fb = forced.providers['dsh-manage-api']
+    if (!('apiKeyEnv' in fb)) ok('force 刷新后不含 apiKeyEnv（报错源被清掉）')
+    else fail('force 刷新后不含 apiKeyEnv', JSON.stringify(fb.apiKeyEnv))
+    if (fb.displayName === '我改过的名字') ok('force 刷新保留用户改过的 displayName')
+    else fail('force 刷新保留 displayName', fb.displayName)
+    if (fb.baseURL === 'http://127.0.0.1:4319/v1') ok('force 刷新把 baseURL 改成当前规范值')
+    else fail('force 刷新 baseURL', fb.baseURL)
+    if (fb.models.length === expanded.length) ok(`force 刷新后 models 条数 = 展开后条数（${fb.models.length}）`)
+    else fail('force 刷新后 models 条数', `${fb.models.length} vs ${expanded.length}`)
+
+    // 旧块（带 apiKeyEnv）+ 非 force → 自动识别为需修复并重写（不需要用户手动）
+    const repaired = providerProfilePatch({
+      currentProviders: legacy,
+      provider: 'dsh-manage-api',
+      baseURL: 'http://127.0.0.1:4319/v1',
+      models: expanded.map((m) => ({ id: m.id, name: m.name })),
+    })
+    if (repaired.changed === true && repaired.reason === 'repaired') ok('旧块带 apiKeyEnv → 自动识别为 repaired（非 force 也修）')
+    else fail('旧块自动修复', JSON.stringify({ changed: repaired.changed, reason: repaired.reason }))
+    if (!('apiKeyEnv' in repaired.providers['dsh-manage-api'])) ok('修复后 apiKeyEnv 已移除')
+    else fail('修复后 apiKeyEnv 已移除', '')
+
+    // 形状已正确的块 + 非 force → 零写入（保持幂等，不冲掉用户改动）
+    const clean = {
+      'dsh-manage-api': { displayName: 'DSH ManageAPI', api: 'openai-completions', baseURL: 'http://127.0.0.1:4319/v1', models: [{ id: 'auto' }] },
+    }
+    const idle = providerProfilePatch({
+      currentProviders: clean,
+      provider: 'dsh-manage-api',
+      baseURL: 'http://127.0.0.1:4319/v1',
+      models: expanded.map((m) => ({ id: m.id, name: m.name })),
+    })
+    if (idle.changed === false && idle.reason === 'exists') ok('形状正确 + 非 force → 零写入（幂等不变）')
+    else fail('形状正确时幂等', JSON.stringify({ changed: idle.changed, reason: idle.reason }))
+    if (JSON.stringify(idle.providers['dsh-manage-api'].models) === JSON.stringify([{ id: 'auto' }])) {
+      ok('幂等时不改动已有 models（不冲掉用户/旧数据）')
+    } else {
+      fail('幂等时不动 models', JSON.stringify(idle.providers['dsh-manage-api'].models))
+    }
 
     const idxSrc3 = await readFile(join(root, 'lib', 'index.js'), 'utf8')
     if (/adapter\.listModels\(config\.dshProvider\)/.test(idxSrc3)
