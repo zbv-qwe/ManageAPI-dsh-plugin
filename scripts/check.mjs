@@ -354,8 +354,20 @@ try {
       created.displayName && created.api === 'openai-completions' && created.baseURL === 'http://127.0.0.1:4319/v1' &&
       created.apiKeyEnv === 'MANAGE_API_API_KEY' && Array.isArray(created.models) && created.models.length === 2 &&
       created.models[0].id === 'deepseek-v4.1-flash' && created.models[1].id === 'glm-5.3'
-    if (fieldsOk) ok('写入内容字段齐全（显示名/协议/地址/凭据变量/模型清单）', JSON.stringify(created))
+    const fieldsOk2 =
+      created.displayName && created.api === 'openai-completions' && created.baseURL === 'http://127.0.0.1:4319/v1' &&
+      Array.isArray(created.models) && created.models.length === 2
+    if (fieldsOk2) ok('写入内容字段齐全（显示名/协议/地址/模型清单）', JSON.stringify(created))
     else fail('写入内容字段齐全', JSON.stringify(created))
+    // 方案 B：不写 apiKeyEnv（宿主 resolveApiKey: ref===undefined 直接返回、不校验）
+    if (!('apiKeyEnv' in created)) ok('profile 不写 apiKeyEnv（避免宿主凭据校验报错）')
+    else fail('profile 不写 apiKeyEnv', JSON.stringify(created.apiKeyEnv))
+    if (/Only a profile that names no credential at all defers/.test(
+      await readFile(join(root, 'lib', 'dsh-models.js'), 'utf8'))) {
+      ok('源码里写明了凭据方案的宿主依据（原样引用 asar 内注释）')
+    } else {
+      fail('源码里写明凭据方案依据', '没找到')
+    }
     if (created.models[1].name === undefined) ok('没给 name 的模型不瞎编 name（只写 id）')
     else fail('没给 name 的模型不瞎编 name', JSON.stringify(created.models[1]))
     if (first.providers.magpie?.api === 'anthropic-messages') ok('别的 provider 一字不动（只写自己那一组）')
@@ -501,6 +513,117 @@ try {
       ok('探活通过就把 mode 纠正成 attached（以 probe 为准）')
     } else {
       fail('探活通过纠正 mode', '没找到')
+    }
+  }
+
+  // ── profile 的 models 必须是「展开后」的完整清单（裸名 + 模型·站点） ──
+  {
+    const { providerProfilePatch } = await import(pathToFileURL(join(root, 'lib', 'dsh-models.js')).href)
+    const { expandModelRows } = await import(pathToFileURL(join(root, 'lib', 'llm-adapter.js')).href)
+    // 模拟网关 2 个模型、分别有 2 / 1 个可用站 → 展开 2 + 3 = 5 条
+    const rows = [
+      { id: 'auto', name: 'auto', providerIds: ['p_aaaabbbb', 'p_ccccdddd'], providerNames: ['秋', 'rapid'] },
+      { id: 'glm-5.3', name: 'glm-5.3', providerIds: ['p_aaaabbbb'], providerNames: ['秋'] },
+    ]
+    const { models: expanded } = expandModelRows('dsh-manage-api', rows)
+    if (expanded.length === 5) ok(`展开清单 = 裸名 + 站点条目（5 条）`)
+    else fail('展开清单条数', `${expanded.length}`)
+    const patch = providerProfilePatch({
+      currentProviders: {},
+      provider: 'dsh-manage-api',
+      baseURL: 'http://127.0.0.1:4319/v1',
+      models: expanded.map((m) => ({ id: m.id, name: m.name })),
+    })
+    const written = patch.providers['dsh-manage-api'].models
+    if (written.length === expanded.length) ok('profile models 条数 = 展开后条数（不是裸名数）')
+    else fail('profile models 条数 = 展开后条数', `${written.length} vs ${expanded.length}`)
+    if (written.every((m) => typeof m.id === 'string' && m.id.length > 0)) ok('每条都有 id')
+    else fail('每条都有 id', JSON.stringify(written))
+    const siteRow = written.find((m) => String(m.id).includes(':'))
+    if (siteRow && String(siteRow.name || '').includes(' · ')) ok('站点条目 name 形如「模型 · 站点名」', JSON.stringify(siteRow))
+    else fail('站点条目 name 形如「模型 · 站点名」', JSON.stringify(written))
+    // 与 adapter.listModels() 逐条一致：同一份 expandModelRows 产物
+    const sameIds = JSON.stringify(expanded.map((m) => m.id)) === JSON.stringify(written.map((m) => m.id))
+    if (sameIds) ok('写入的 id 序列与 adapter.listModels() 完全一致')
+    else fail('写入 id 与 adapter.listModels 一致', '')
+
+    const idxSrc3 = await readFile(join(root, 'lib', 'index.js'), 'utf8')
+    if (/adapter\.listModels\(config\.dshProvider\)/.test(idxSrc3)
+      && /models: models\.map\(\(m\) => m\.id\)/.test(idxSrc3)) {
+      ok('写配置取自 adapter.listModels()（展开后清单），不是裸名')
+    } else {
+      fail('写配置取自 adapter.listModels', '没找到')
+    }
+  }
+
+  // ── 工具入口 manageapi_register_provider（/manage 命令在私聊/群里都跑不了，只能走工具） ──
+  {
+    const { registerProviderTool, renderRegisterProvider } = await import(
+      pathToFileURL(join(root, 'lib', 'tools.js')).href
+    )
+    const toolsSrc = await readFile(join(root, 'lib', 'tools.js'), 'utf8')
+    const idxSrc2 = await readFile(join(root, 'lib', 'index.js'), 'utf8')
+
+    // ① 工具存在 + 参数 schema 里没有数组类型（宿主只认单类型）
+    if (/name: 'manageapi_register_provider'/.test(toolsSrc)) ok('注册了 manageapi_register_provider 工具')
+    else fail('注册了 manageapi_register_provider 工具', '没找到')
+    const defBlock = toolsSrc.slice(toolsSrc.indexOf("name: 'manageapi_register_provider'"), toolsSrc.indexOf("name: 'manageapi_gateway'"))
+    if (/force: \{ type: 'boolean'/.test(defBlock)) ok('参数 schema：force 是单类型 boolean')
+    else fail('参数 schema：force 是单类型 boolean', '没找到')
+    if (!/type: \[/.test(defBlock)) ok('工具 schema 里没有数组类型')
+    else fail('工具 schema 里没有数组类型', '出现了 type: [')
+
+    // ② 不传 force → 不写
+    let calls = 0
+    const syncOk = async () => { calls += 1; return { ok: true, reason: 'created', modelCount: 2, models: ['a', 'b'] } }
+    const noForce = await registerProviderTool({}, syncOk)
+    if (noForce.written === false && calls === 0) ok('不传 force 时不写、也不调用同步')
+    else fail('不传 force 时不写', JSON.stringify(noForce))
+    if (noForce.reason && /force/.test(noForce.reason)) ok('不传 force 时给出明确原因')
+    else fail('不传 force 时给原因', JSON.stringify(noForce))
+
+    // ③ force:true → 写入，结构化字段齐全
+    calls = 0
+    const wrote = await registerProviderTool({ force: true }, syncOk)
+    const shapeOk = wrote.written === true && wrote.modelCount === 2 && Array.isArray(wrote.models) &&
+      wrote.models.join(',') === 'a,b' && wrote.path === 'llm-pi-ai.providers.dsh-manage-api' &&
+      wrote.providerDeclared === 'created' && calls === 1
+    if (shapeOk) ok('force:true 时写入，返回 {written,path,modelCount,models,providerDeclared} 齐全', JSON.stringify(wrote))
+    else fail('force:true 写入结构', JSON.stringify(wrote))
+    // render 必须给 content 数组（宿主对它调 content.some）；裸字符串会抛
+    // `content.some is not a function`，实测过一次。这里连同形状一起断言。
+    const painted = renderRegisterProvider(wrote)
+    if (Array.isArray(painted) && painted[0]?.type === 'text' && /已写入模型服务商/.test(painted[0].text)) ok('有给人看的渲染（content 数组）')
+    else fail('有给人看的渲染（content 数组）', JSON.stringify(painted))
+
+    // ④ HMR 拒绝 → 返回 deferred 而不是抛错（且重试一次仍不行才 deferred）
+    let hmrCalls = 0
+    const hmr = async () => { hmrCalls += 1; return { ok: false, reason: 'HMR transactions cannot be nested' } }
+    let threw = null
+    let deferred
+    try { deferred = await registerProviderTool({ force: true }, hmr) } catch (e) { threw = e }
+    if (!threw) ok('HMR 拒绝时不抛错')
+    else fail('HMR 拒绝时不抛错', String(threw))
+    if (deferred.providerDeclared === 'deferred-hmr') ok('HMR 拒绝时 providerDeclared=deferred-hmr')
+    else fail('HMR 拒绝时状态', JSON.stringify(deferred))
+    if (/nested/.test(String(deferred.reason || ''))) ok('HMR 时保留底层原文')
+    else fail('HMR 时保留原文', JSON.stringify(deferred))
+    if (hmrCalls === 2) ok('HMR 时先让出事件循环再试一次（共 2 次）')
+    else fail('HMR 时重试一次', `实际调用 ${hmrCalls} 次`)
+
+    // ⑤ 底层错误原文透出（不是统一文案）
+    const keyFail = async () => ({ ok: false, reason: 'key', error: 'daemon 未就绪：The operation was aborted due to timeout' })
+    const kf = await registerProviderTool({ force: true }, keyFail)
+    if (kf.providerDeclared === 'failed' && /aborted due to timeout/.test(String(kf.reason))) ok('底层错误原文透出（不是统一文案）')
+    else fail('底层错误原文透出', JSON.stringify(kf))
+
+    // ⑥ 与 sync-models 同一条链：tool 只调注入的 syncProvider，index 注入的就是 profileSync
+    if (/registerProviderTool\(args, syncProvider\)/.test(toolsSrc)) ok('工具只调注入的 syncProvider（不另写一份逻辑）')
+    else fail('工具只调注入的 syncProvider', '没找到')
+    if (/syncProvider: \(\) => \(typeof profileSync === 'function' \? profileSync\(\)/.test(idxSrc2)) {
+      ok('index 注入的 syncProvider 就是 profileSync（与 /manage sync-models 同一函数）')
+    } else {
+      fail('index 注入 syncProvider=profileSync', '没找到')
     }
   }
 
