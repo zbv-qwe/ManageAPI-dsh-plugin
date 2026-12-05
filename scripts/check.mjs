@@ -413,6 +413,23 @@ try {
     if (/syncProfile: \(\) =>/.test(idxSrc)) ok('命令拿到的是 getter（不早于 adapter 初始化）')
     else fail('命令拿到的是 getter', '没找到')
 
+    // 回归防护：daemonGet 返回的是 {ok, status, body} 信封。
+    // 早先这里直接把信封当 state 用（state.gateway 恒为 undefined），
+    // 于是永远取不到 Key、永远抛「Key 尚未就绪」，配置块永远建不出来。
+    if (/const result = await daemonGet\(config\.port, '\/api\/state\?light=1'\)/.test(idxSrc)
+      && /const state = result\.body \|\| \{\}/.test(idxSrc)) {
+      ok('取 Key 走 daemonGet 的 body 信封（不把信封当 state）')
+    } else {
+      fail('取 Key 走 daemonGet 的 body 信封', '没找到 result.body')
+    }
+    if (/Array\.isArray\(state && state\.gateway/.test(idxSrc)) {
+      fail('残留「把信封当 state」的写法', '仍有 state && state.gateway')
+    } else if (/Array\.isArray\(state\.gateway && state\.gateway\.keys\)/.test(idxSrc)) {
+      ok('gateway.keys 从已解包的 state 里取')
+    } else {
+      fail('gateway.keys 取值', '没找到')
+    }
+
     // 建块的重试循环：daemon 往往在 apply 之后才就绪，一次失败不能记终态
     if (/PROFILE_RETRY_INTERVAL_MS = 3000/.test(idxSrc) && /PROFILE_RETRY_MAX = 20/.test(idxSrc)) {
       ok('profile 重试节奏：每 3 秒一次、最多 20 次（约 1 分钟）')
