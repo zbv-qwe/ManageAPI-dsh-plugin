@@ -328,31 +328,48 @@ try {
     const { providerProfilePatch } = await import(pathToFileURL(join(root, 'lib', 'dsh-models.js')).href)
     const idxSrc = await readFile(join(root, 'lib', 'index.js'), 'utf8')
 
-    // 纯函数：不存在才建，字段齐全
+    // ① 空模型清单 → 不写（宿主要求必须列模型，空数组会被拒）
+    const empty = providerProfilePatch({
+      currentProviders: { magpie: { api: 'anthropic-messages' } },
+      provider: 'dsh-manage-api',
+      baseURL: 'http://127.0.0.1:4319/v1',
+      models: [],
+    })
+    if (empty.changed === false && empty.reason === 'no-models') ok('模型清单为空时不写（skipped + 原因）')
+    else fail('模型清单为空时不写', JSON.stringify(empty))
+    if (!empty.providers['dsh-manage-api']) ok('空清单时不会留下半个块')
+    else fail('空清单时不会留下半个块', JSON.stringify(empty.providers))
+
+    // ② 非空清单 → 写入且字段齐全
     const first = providerProfilePatch({
       currentProviders: { magpie: { api: 'anthropic-messages' } },
       provider: 'dsh-manage-api',
       baseURL: 'http://127.0.0.1:4319/v1',
+      models: [{ id: 'deepseek-v4.1-flash', name: 'deepseek-v4.1-flash' }, { id: 'glm-5.3' }],
     })
-    if (first.changed === true) ok('profile 不存在时写入')
-    else fail('profile 不存在时写入', JSON.stringify(first))
+    if (first.changed === true && first.reason === 'created') ok('模型清单非空时写入')
+    else fail('模型清单非空时写入', JSON.stringify(first))
     const created = first.providers['dsh-manage-api'] || {}
     const fieldsOk =
       created.displayName && created.api === 'openai-completions' && created.baseURL === 'http://127.0.0.1:4319/v1' &&
-      created.apiKeyEnv === 'MANAGE_API_API_KEY' && Array.isArray(created.models) && created.models.length === 0
-    if (fieldsOk) ok('写入内容字段齐全（显示名/协议/地址/凭据变量/空模型表）', JSON.stringify(created))
+      created.apiKeyEnv === 'MANAGE_API_API_KEY' && Array.isArray(created.models) && created.models.length === 2 &&
+      created.models[0].id === 'deepseek-v4.1-flash' && created.models[1].id === 'glm-5.3'
+    if (fieldsOk) ok('写入内容字段齐全（显示名/协议/地址/凭据变量/模型清单）', JSON.stringify(created))
     else fail('写入内容字段齐全', JSON.stringify(created))
+    if (created.models[1].name === undefined) ok('没给 name 的模型不瞎编 name（只写 id）')
+    else fail('没给 name 的模型不瞎编 name', JSON.stringify(created.models[1]))
     if (first.providers.magpie?.api === 'anthropic-messages') ok('别的 provider 一字不动（只写自己那一组）')
     else fail('别的 provider 一字不动', JSON.stringify(first.providers))
 
-    // 幂等：已存在 → changed=false，且内容不变
+    // ③ 幂等：已存在 → changed=false
     const existing = { api: 'openai-completions', baseURL: 'http://127.0.0.1:9999/v1', models: [{ id: 'user-picked' }] }
     const second = providerProfilePatch({
       currentProviders: { 'dsh-manage-api': existing },
       provider: 'dsh-manage-api',
       baseURL: 'http://127.0.0.1:4319/v1',
+      models: [{ id: 'deepseek-v4.1-flash' }],
     })
-    if (second.changed === false) ok('已存在时零写入（幂等）')
+    if (second.changed === false && second.reason === 'exists') ok('已存在时零写入（幂等）')
     else fail('已存在时零写入', JSON.stringify(second))
     if (second.providers['dsh-manage-api'].baseURL === 'http://127.0.0.1:9999/v1'
       && second.providers['dsh-manage-api'].models?.[0]?.id === 'user-picked') {
@@ -373,8 +390,27 @@ try {
     }
     if (/\.catch\(\(error\) => \{/.test(idxSrc) && /profileError/.test(idxSrc)) ok('写入失败只记 profileError，不抛')
     else fail('写入失败只记 profileError', '没找到 catch')
-    if (/profileDeclared:\s*changed \? 'created' : 'exists'/.test(idxSrc)) ok('health 能区分 created / exists')
-    else fail('health 能区分 created / exists', '没找到')
+    if (/profileDeclared: outcome\.reason === 'refreshed' \? 'refreshed' : 'created'/.test(idxSrc)) {
+      ok('health 能区分 created / refreshed')
+    } else {
+      fail('health 能区分 created / refreshed', '没找到')
+    }
+    if (/取模型清单失败：/.test(idxSrc)) ok('拉取模型清单失败时软降级（记 skipped + 原因）')
+    else fail('拉取模型清单失败时软降级', '没找到')
+    if (/adapter\.listModels\(config\.dshProvider\)/.test(idxSrc)) ok('模型清单来自网关 /v1/models（与 adapter 同源）')
+    else fail('模型清单来自网关', '没找到')
+    // 刷新命令：存在、幂等（force 时才覆盖，且只换 models、保留其它字段）
+    const cmdSrc = await readFile(join(root, 'lib', 'commands.js'), 'utf8')
+    if (/sub === 'sync-models'/.test(cmdSrc)) ok('有 /manage sync-models 刷新命令')
+    else fail('有 /manage sync-models 刷新命令', '没找到')
+    if (/force && existing && typeof existing === 'object'/.test(idxSrc)
+      && /\{ \.\.\.existing, models \}/.test(idxSrc)) {
+      ok('刷新是幂等的：只换 models，保留用户改过的显示名/地址/凭据变量')
+    } else {
+      fail('刷新只换 models 保留其它字段', '没找到')
+    }
+    if (/syncProfile: \(\) =>/.test(idxSrc)) ok('命令拿到的是 getter（不早于 adapter 初始化）')
+    else fail('命令拿到的是 getter', '没找到')
   }
 
   // 语义动作 → (method, path) 映射：必须与写白名单逐条对齐（白名单只有 fork 那一份）
