@@ -224,6 +224,32 @@ try {
     if (models.slice(0, rows.length).every((m) => rows.some((r) => r.id === m.id))) ok('裸名条目排在最前且 id 原样')
     else fail('裸名条目排在最前且 id 原样', JSON.stringify(models.slice(0, rows.length).map((m) => m.id)))
 
+    // ---- 元数据只透传事实：给了就带、没给就不出现、绝不出现编的 131072 ----
+    const metaRows = [
+      { id: 'm-ctx', name: 'm-ctx', context_window: 128000, max_tokens: 8192, input_modalities: ['text', 'image'], providerIds: ['p_aaaabbbb'], providerNames: ['甲站'] },
+      { id: 'm-none', name: 'm-none' },
+    ]
+    const metaExpanded = expandModelRows(provider, metaRows).models
+    const ctxModel = metaExpanded.find((m) => m.id === 'm-ctx')
+    if (ctxModel && ctxModel.context && ctxModel.context.contextWindow === 128000) ok('有 context_window → context.contextWindow 透传')
+    else fail('contextWindow 透传', JSON.stringify(ctxModel))
+    if (ctxModel && ctxModel.defaultMaxTokens === 8192) ok('有 max_tokens → defaultMaxTokens 透传')
+    else fail('defaultMaxTokens 透传', JSON.stringify(ctxModel))
+    if (ctxModel && Array.isArray(ctxModel.inputModalities) && ctxModel.inputModalities.includes('image')) ok('有 input_modalities → inputModalities 透传')
+    else fail('inputModalities 透传', JSON.stringify(ctxModel))
+    const siteCtx = metaExpanded.find((m) => m.id.startsWith('m-ctx:'))
+    if (siteCtx && siteCtx.context && siteCtx.context.contextWindow === 128000) ok('站点条目也带上下文事实')
+    else fail('站点条目带上下文', JSON.stringify(siteCtx))
+    const noneModel = metaExpanded.find((m) => m.id === 'm-none')
+    if (noneModel && !noneModel.context && !noneModel.defaultMaxTokens && !noneModel.inputModalities) ok('无事实 → 不写 context/defaultMaxTokens/inputModalities（不编）')
+    else fail('无事实不写字段', JSON.stringify(noneModel))
+    const anyFake = metaExpanded.some((m) => m.context && m.context.contextWindow === 131072)
+    if (!anyFake) ok('展开后不再出现 131072')
+    else fail('不应出现 131072', JSON.stringify(metaExpanded.filter((m) => m.context)))
+    const adapterSrc2 = await readFile(join(root, 'lib', 'llm-adapter.js'), 'utf8')
+    if (!/(contextWindow|maxTokens):\s*131072/.test(adapterSrc2)) ok('llm-adapter.js 里不再有硬编码 131072 赋值')
+    else fail('仍有硬编码 131072 赋值', '')
+
     // ---- 用假网关跑一遍 listModels → prepareCall → stream
     const calls = []
     const fakeFetch = async (url, init) => {
@@ -293,11 +319,11 @@ try {
     if (r1.ok) ok('声明成功返回 ok')
     else fail('声明成功返回 ok', JSON.stringify(r1))
     const entry = seen[0]?.[0] || {}
-    if (entry.provider === 'dsh-manage-api' && entry.displayName && entry.settingsNs === 'llm-pi-ai'
-      && Array.isArray(entry.settingsPath) && entry.settingsPath.every((x) => x !== '')) {
-      ok('entry 四个字段齐全（provider/displayName/settingsNs/settingsPath 无空段）', JSON.stringify(entry))
+    if (entry.provider === 'dsh-manage-api' && entry.displayName && entry.settingsNs === 'manage-api'
+      && Array.isArray(entry.settingsPath) && entry.settingsPath.length === 0) {
+      ok('entry 字段齐全且用插件自己的 settingsNs（settingsPath=[] 不写 profile 块）', JSON.stringify(entry))
     } else {
-      fail('entry 四个字段齐全', JSON.stringify(entry))
+      fail('entry 字段齐全 / settingsNs=manage-api / settingsPath=[]', JSON.stringify(entry))
     }
     if (typeof r1.dispose === 'function') ok('返回 dispose 句柄（fiber 释放时撤销）')
     else fail('返回 dispose 句柄', String(typeof r1.dispose))
@@ -321,434 +347,67 @@ try {
     else fail('空 provider 在本地就被挡掉', JSON.stringify(r4))
   }
 
-  // ── profile 块初始化：「模型服务商」列表看不看得到就靠它 ──
-  // 回归防护：只声明 configurable 不写 profile 时，宿主会跳过我们（列表空着）；
-  // 而写成「每次覆盖」又会把用户改过的地址/模型顶掉。两侧都要钉住。
+  // ── 接入方式改造：插件自己的 settings 命名空间 + 动态模型发现（抄 dsh-gateway-provider）──
+  // 旧方案把 settingsNs 写成 'llm-pi-ai'，掉进宿主官方模型层的 schema/凭据校验，
+  // 引发 apiKeyEnv 报错、models 必填、写配置撞 HMR 一整套 bug。新方案不写任何 profile 块。
   {
-    const { providerProfilePatch } = await import(pathToFileURL(join(root, 'lib', 'dsh-models.js')).href)
     const idxSrc = await readFile(join(root, 'lib', 'index.js'), 'utf8')
-
-    // ① 空模型清单 → 不写（宿主要求必须列模型，空数组会被拒）
-    const empty = providerProfilePatch({
-      currentProviders: { magpie: { api: 'anthropic-messages' } },
-      provider: 'dsh-manage-api',
-      baseURL: 'http://127.0.0.1:4319/v1',
-      models: [],
-    })
-    if (empty.changed === false && empty.reason === 'no-models') ok('模型清单为空时不写（skipped + 原因）')
-    else fail('模型清单为空时不写', JSON.stringify(empty))
-    if (!empty.providers['dsh-manage-api']) ok('空清单时不会留下半个块')
-    else fail('空清单时不会留下半个块', JSON.stringify(empty.providers))
-
-    // ② 非空清单 → 写入且字段齐全
-    const first = providerProfilePatch({
-      currentProviders: { magpie: { api: 'anthropic-messages' } },
-      provider: 'dsh-manage-api',
-      baseURL: 'http://127.0.0.1:4319/v1',
-      models: [{ id: 'deepseek-v4.1-flash', name: 'deepseek-v4.1-flash' }, { id: 'glm-5.3' }],
-    })
-    if (first.changed === true && first.reason === 'created') ok('模型清单非空时写入')
-    else fail('模型清单非空时写入', JSON.stringify(first))
-    const created = first.providers['dsh-manage-api'] || {}
-    const fieldsOk =
-      created.displayName && created.api === 'openai-completions' && created.baseURL === 'http://127.0.0.1:4319/v1' &&
-      created.apiKeyEnv === 'MANAGE_API_API_KEY' && Array.isArray(created.models) && created.models.length === 2 &&
-      created.models[0].id === 'deepseek-v4.1-flash' && created.models[1].id === 'glm-5.3'
-    const fieldsOk2 =
-      created.displayName && created.api === 'openai-completions' && created.baseURL === 'http://127.0.0.1:4319/v1' &&
-      Array.isArray(created.models) && created.models.length === 2
-    if (fieldsOk2) ok('写入内容字段齐全（显示名/协议/地址/模型清单）', JSON.stringify(created))
-    else fail('写入内容字段齐全', JSON.stringify(created))
-    // 方案 B：不写 apiKeyEnv（宿主 resolveApiKey: ref===undefined 直接返回、不校验）
-    if (!('apiKeyEnv' in created)) ok('profile 不写 apiKeyEnv（避免宿主凭据校验报错）')
-    else fail('profile 不写 apiKeyEnv', JSON.stringify(created.apiKeyEnv))
-    if (/Only a profile that names no credential at all defers/.test(
-      await readFile(join(root, 'lib', 'dsh-models.js'), 'utf8'))) {
-      ok('源码里写明了凭据方案的宿主依据（原样引用 asar 内注释）')
-    } else {
-      fail('源码里写明凭据方案依据', '没找到')
-    }
-    if (created.models[1].name === undefined) ok('没给 name 的模型不瞎编 name（只写 id）')
-    else fail('没给 name 的模型不瞎编 name', JSON.stringify(created.models[1]))
-    if (first.providers.magpie?.api === 'anthropic-messages') ok('别的 provider 一字不动（只写自己那一组）')
-    else fail('别的 provider 一字不动', JSON.stringify(first.providers))
-
-    // ③ 幂等：已存在 → changed=false
-    const existing = { api: 'openai-completions', baseURL: 'http://127.0.0.1:9999/v1', models: [{ id: 'user-picked' }] }
-    const second = providerProfilePatch({
-      currentProviders: { 'dsh-manage-api': existing },
-      provider: 'dsh-manage-api',
-      baseURL: 'http://127.0.0.1:4319/v1',
-      models: [{ id: 'deepseek-v4.1-flash' }],
-    })
-    if (second.changed === false && second.reason === 'exists') ok('已存在时零写入（幂等）')
-    else fail('已存在时零写入', JSON.stringify(second))
-    if (second.providers['dsh-manage-api'].baseURL === 'http://127.0.0.1:9999/v1'
-      && second.providers['dsh-manage-api'].models?.[0]?.id === 'user-picked') {
-      ok('已存在的 profile 一字不动（用户改过的地址/模型不被顶掉）')
-    } else {
-      fail('已存在的 profile 一字不动', JSON.stringify(second.providers['dsh-manage-api']))
-    }
-
-    // 接线：软降级 + 可关 + health 可观测
-    if (/autoDeclareProfile === false/.test(idxSrc)) ok('autoDeclareProfile=false 时不写（用户可关）')
-    else fail('autoDeclareProfile=false 时不写', '没找到判断')
-    if (/configEditor\.edit\(row\.entry/.test(idxSrc)) ok('走 configEditor.edit 写配置（不手改文件）')
-    else fail('走 configEditor.edit 写配置', '没找到调用')
-    if (/profileDeclared:\s*'skipped'/.test(idxSrc) && /profileDeclared:\s*'failed'/.test(idxSrc)) {
-      ok('configEditor 不可用/写入失败都会软降级并记状态')
-    } else {
-      fail('软降级记状态', '没找到 skipped/failed 分支')
-    }
-    if (/const reason = String\(error && error\.message \? error\.message : error\)/.test(idxSrc)
-      && /scheduleProfileRetry\(reason\)/.test(idxSrc)) {
-      ok('写入失败只记 profileError / 走重试，不向调用方抛')
-    } else {
-      fail('写入失败只记 profileError', '没找到')
-    }
-    if (/profileDeclared: String\(outcome\.reason \|\| 'created'\)/.test(idxSrc)) {
-      ok('health 直接反映 created / refreshed / repaired')
-    } else {
-      fail('health 反映写入原因', '没找到')
-    }
-    if (/取模型清单失败：/.test(idxSrc)) ok('拉取模型清单失败时软降级（记 skipped + 原因）')
-    else fail('拉取模型清单失败时软降级', '没找到')
-    if (/adapter\.listModels\(config\.dshProvider\)/.test(idxSrc)) ok('模型清单来自网关 /v1/models（与 adapter 同源）')
-    else fail('模型清单来自网关', '没找到')
-    // 刷新命令：存在、幂等（force 时才覆盖，且只换 models、保留其它字段）
-    const cmdSrc = await readFile(join(root, 'lib', 'commands.js'), 'utf8')
-    if (/sub === 'sync-models'/.test(cmdSrc)) ok('有 /manage sync-models 刷新命令')
-    else fail('有 /manage sync-models 刷新命令', '没找到')
-    // 重写规则收敛到 providerProfilePatch 一处（index 不再另写 force 分支）
-    if (/force: force === true,/.test(idxSrc) && !/\{ \.\.\.existing, models \}/.test(idxSrc)) {
-      ok('重写判定收敛在 providerProfilePatch（index 不另写一份）')
-    } else {
-      fail('重写判定收敛', '没找到')
-    }
-    if (/syncProfile: \(\) =>/.test(idxSrc)) ok('命令拿到的是 getter（不早于 adapter 初始化）')
-    else fail('命令拿到的是 getter', '没找到')
-
-    // 回归防护：daemonGet 返回的是 {ok, status, body} 信封。
-    // 早先这里直接把信封当 state 用（state.gateway 恒为 undefined），
-    // 于是永远取不到 Key、永远抛「Key 尚未就绪」，配置块永远建不出来。
-    if (/const result = await daemonGet\(config\.port, '\/api\/state\?light=1'\)/.test(idxSrc)
-      && /const state = result\.body \|\| \{\}/.test(idxSrc)) {
-      ok('取 Key 走 daemonGet 的 body 信封（不把信封当 state）')
-    } else {
-      fail('取 Key 走 daemonGet 的 body 信封', '没找到 result.body')
-    }
-    if (/Array\.isArray\(state && state\.gateway/.test(idxSrc)) {
-      fail('残留「把信封当 state」的写法', '仍有 state && state.gateway')
-    } else if (/Array\.isArray\(state\.gateway && state\.gateway\.keys\)/.test(idxSrc)) {
-      ok('gateway.keys 从已解包的 state 里取')
-    } else {
-      fail('gateway.keys 取值', '没找到')
-    }
-
-    // 建块的重试循环：daemon 往往在 apply 之后才就绪，一次失败不能记终态
-    if (/PROFILE_RETRY_INTERVAL_MS = 3000/.test(idxSrc) && /PROFILE_RETRY_MAX = 20/.test(idxSrc)) {
-      ok('profile 重试节奏：每 3 秒一次、最多 20 次（约 1 分钟）')
-    } else {
-      fail('profile 重试节奏', '没找到 3000/20')
-    }
-    if (/profileDeclared: 'pending', profileError: String\(reason/.test(idxSrc)) {
-      ok('首次失败转 pending（不记 failed）')
-    } else {
-      fail('首次失败转 pending', '没找到')
-    }
-    if (/if \(profileAttempts >= PROFILE_RETRY_MAX\)/.test(idxSrc) && /profileDeclared: 'failed', profileError: reason/.test(idxSrc)) {
-      ok('重试用尽转 failed 并保留最后一条原因')
-    } else {
-      fail('重试用尽转 failed 并保留原因', '没找到')
-    }
-    if (/if \(result\.ok\) \{\s*\n\s*\/\/ 写成功/.test(idxSrc) && /profileSettled = true/.test(idxSrc)) {
-      ok('成功后落定（profileSettled），不再重试')
-    } else {
-      fail('成功后落定', '没找到 profileSettled')
-    }
-    if (/if \(profileTimer\) clearTimeout\(profileTimer\)/.test(idxSrc)) ok('dispose 时清掉 profile 定时器')
-    else fail('dispose 时清掉 profile 定时器', '没找到')
-    if (/profileSync = async \(\) => \{/.test(idxSrc) && /writeProfile\(\{ force: true \}\)/.test(idxSrc)) {
-      ok('sync-models 走 force 刷新（手动入口）')
-    } else {
-      fail('sync-models 走 force 刷新', '没找到')
-    }
-
-    // HMR 嵌套 → 延后重试，不占重试额度（手动刷新插件时必然遇到）
-    if (/HMR_NESTED = \/HMR\|nested\/i/.test(idxSrc) && /profileDeclared: 'deferred-hmr'/.test(idxSrc)) {
-      ok('HMR 嵌套错误单独走 deferred-hmr（不记 failed）')
-    } else {
-      fail('HMR 嵌套错误单独走 deferred-hmr', '没找到')
-    }
-    if (/scheduleHmrDefer\(reason\)/.test(idxSrc) && !/scheduleHmrDefer[\s\S]{0,200}profileAttempts \+= 1/.test(idxSrc)) {
-      ok('延后重试不消耗重试次数（事务结束后能自己好）')
-    } else {
-      fail('延后重试不消耗重试次数', '没找到或仍加计数')
-    }
-    // 底层真实原因：adapter 记录 + health 暴露
     const llmSrc = await readFile(join(root, 'lib', 'llm-adapter.js'), 'utf8')
-    if (/#lastKeyError/.test(llmSrc) && /get lastKeyError\(\)/.test(llmSrc)) {
-      ok('adapter 记录取 Key 失败的真实原因并对外暴露')
-    } else {
-      fail('adapter 记录取 Key 真实原因', '没找到')
-    }
-    if (/apiKeyError: ''/.test(idxSrc) && /apiKeyError: adapter\.lastKeyError/.test(idxSrc)) {
-      ok('/health 暴露 apiKeyError（不再是统一文案）')
-    } else {
-      fail('/health 暴露 apiKeyError', '没找到')
-    }
-    // daemon：mode 与 probe 不一致时以 probe 为准
-    const daemonSrc = await readFile(join(root, 'lib', 'daemon.js'), 'utf8')
-    if (/async function reconcileMode\(\)/.test(daemonSrc) && /await reconcileMode\(\)/.test(daemonSrc)) {
-      ok('start() 前用探活校正 mode（不缓存失败结果）')
-    } else {
-      fail('start() 前用探活校正 mode', '没找到')
-    }
-    if (/probe: lastProbe \? \{ ok: lastProbe\.ok/.test(daemonSrc)) {
-      ok('snapshot 暴露 probe 结果（判断 mode 的依据可见）')
-    } else {
-      fail('snapshot 暴露 probe 结果', '没找到')
-    }
-    if (/if \(health\.ok\) \{[\s\S]{0,120}mode = 'attached'/.test(daemonSrc)) {
-      ok('探活通过就把 mode 纠正成 attached（以 probe 为准）')
-    } else {
-      fail('探活通过纠正 mode', '没找到')
-    }
-  }
-
-  // ── profile 的 models 必须是「展开后」的完整清单（裸名 + 模型·站点） ──
-  {
-    const { providerProfilePatch } = await import(pathToFileURL(join(root, 'lib', 'dsh-models.js')).href)
-    const { expandModelRows } = await import(pathToFileURL(join(root, 'lib', 'llm-adapter.js')).href)
-    // 模拟网关 2 个模型、分别有 2 / 1 个可用站 → 展开 2 + 3 = 5 条
-    const rows = [
-      { id: 'auto', name: 'auto', providerIds: ['p_aaaabbbb', 'p_ccccdddd'], providerNames: ['秋', 'rapid'] },
-      { id: 'glm-5.3', name: 'glm-5.3', providerIds: ['p_aaaabbbb'], providerNames: ['秋'] },
-    ]
-    const { models: expanded } = expandModelRows('dsh-manage-api', rows)
-    if (expanded.length === 5) ok(`展开清单 = 裸名 + 站点条目（5 条）`)
-    else fail('展开清单条数', `${expanded.length}`)
-    const patch = providerProfilePatch({
-      currentProviders: {},
-      provider: 'dsh-manage-api',
-      baseURL: 'http://127.0.0.1:4319/v1',
-      models: expanded.map((m) => ({ id: m.id, name: m.name })),
-    })
-    const written = patch.providers['dsh-manage-api'].models
-    if (written.length === expanded.length) ok('profile models 条数 = 展开后条数（不是裸名数）')
-    else fail('profile models 条数 = 展开后条数', `${written.length} vs ${expanded.length}`)
-    if (written.every((m) => typeof m.id === 'string' && m.id.length > 0)) ok('每条都有 id')
-    else fail('每条都有 id', JSON.stringify(written))
-    const siteRow = written.find((m) => String(m.id).includes(':'))
-    if (siteRow && String(siteRow.name || '').includes(' · ')) ok('站点条目 name 形如「模型 · 站点名」', JSON.stringify(siteRow))
-    else fail('站点条目 name 形如「模型 · 站点名」', JSON.stringify(written))
-    // 与 adapter.listModels() 逐条一致：同一份 expandModelRows 产物
-    const sameIds = JSON.stringify(expanded.map((m) => m.id)) === JSON.stringify(written.map((m) => m.id))
-    if (sameIds) ok('写入的 id 序列与 adapter.listModels() 完全一致')
-    else fail('写入 id 与 adapter.listModels 一致', '')
-
-    // force 刷新：重建成规范形状 → 不含 apiKeyEnv、保留用户改过的 displayName、models 用展开清单
-    const legacy = {
-      'dsh-manage-api': {
-        displayName: '我改过的名字',
-        api: 'openai-completions',
-        baseURL: 'http://127.0.0.1:9999/v1',
-        apiKeyEnv: 'MANAGE_API_API_KEY',
-        models: [{ id: 'auto', name: 'auto' }],
-      },
-    }
-    const forced = providerProfilePatch({
-      currentProviders: legacy,
-      provider: 'dsh-manage-api',
-      baseURL: 'http://127.0.0.1:4319/v1',
-      models: expanded.map((m) => ({ id: m.id, name: m.name })),
-      force: true,
-    })
-    const fb = forced.providers['dsh-manage-api']
-    if (!('apiKeyEnv' in fb)) ok('force 刷新后不含 apiKeyEnv（报错源被清掉）')
-    else fail('force 刷新后不含 apiKeyEnv', JSON.stringify(fb.apiKeyEnv))
-    if (fb.displayName === '我改过的名字') ok('force 刷新保留用户改过的 displayName')
-    else fail('force 刷新保留 displayName', fb.displayName)
-    if (fb.baseURL === 'http://127.0.0.1:4319/v1') ok('force 刷新把 baseURL 改成当前规范值')
-    else fail('force 刷新 baseURL', fb.baseURL)
-    if (fb.models.length === expanded.length) ok(`force 刷新后 models 条数 = 展开后条数（${fb.models.length}）`)
-    else fail('force 刷新后 models 条数', `${fb.models.length} vs ${expanded.length}`)
-
-    // 旧块（带 apiKeyEnv）+ 非 force → 自动识别为需修复并重写（不需要用户手动）
-    const repaired = providerProfilePatch({
-      currentProviders: legacy,
-      provider: 'dsh-manage-api',
-      baseURL: 'http://127.0.0.1:4319/v1',
-      models: expanded.map((m) => ({ id: m.id, name: m.name })),
-    })
-    if (repaired.changed === true && repaired.reason === 'repaired') ok('旧块带 apiKeyEnv → 自动识别为 repaired（非 force 也修）')
-    else fail('旧块自动修复', JSON.stringify({ changed: repaired.changed, reason: repaired.reason }))
-    if (!('apiKeyEnv' in repaired.providers['dsh-manage-api'])) ok('修复后 apiKeyEnv 已移除')
-    else fail('修复后 apiKeyEnv 已移除', '')
-
-    // 形状已正确的块 + 非 force → 零写入（保持幂等，不冲掉用户改动）
-    const clean = {
-      'dsh-manage-api': { displayName: 'DSH ManageAPI', api: 'openai-completions', baseURL: 'http://127.0.0.1:4319/v1', models: [{ id: 'auto' }] },
-    }
-    const idle = providerProfilePatch({
-      currentProviders: clean,
-      provider: 'dsh-manage-api',
-      baseURL: 'http://127.0.0.1:4319/v1',
-      models: expanded.map((m) => ({ id: m.id, name: m.name })),
-    })
-    if (idle.changed === false && idle.reason === 'exists') ok('形状正确 + 非 force → 零写入（幂等不变）')
-    else fail('形状正确时幂等', JSON.stringify({ changed: idle.changed, reason: idle.reason }))
-    if (JSON.stringify(idle.providers['dsh-manage-api'].models) === JSON.stringify([{ id: 'auto' }])) {
-      ok('幂等时不改动已有 models（不冲掉用户/旧数据）')
-    } else {
-      fail('幂等时不动 models', JSON.stringify(idle.providers['dsh-manage-api'].models))
-    }
-
-    const idxSrc3 = await readFile(join(root, 'lib', 'index.js'), 'utf8')
-    if (/adapter\.listModels\(config\.dshProvider\)/.test(idxSrc3)
-      && /models: models\.map\(\(m\) => m\.id\)/.test(idxSrc3)) {
-      ok('写配置取自 adapter.listModels()（展开后清单），不是裸名')
-    } else {
-      fail('写配置取自 adapter.listModels', '没找到')
-    }
-  }
-
-  // ── 工具入口 manageapi_register_provider（/manage 命令在私聊/群里都跑不了，只能走工具） ──
-  {
-    const { registerProviderTool, renderRegisterProvider } = await import(
-      pathToFileURL(join(root, 'lib', 'tools.js')).href
-    )
     const toolsSrc = await readFile(join(root, 'lib', 'tools.js'), 'utf8')
-    const idxSrc2 = await readFile(join(root, 'lib', 'index.js'), 'utf8')
+    const cmdSrc = await readFile(join(root, 'lib', 'commands.js'), 'utf8')
 
-    // ① 工具存在 + 参数 schema 里没有数组类型（宿主只认单类型）
-    if (/name: 'manageapi_register_provider'/.test(toolsSrc)) ok('注册了 manageapi_register_provider 工具')
-    else fail('注册了 manageapi_register_provider 工具', '没找到')
-    const defBlock = toolsSrc.slice(toolsSrc.indexOf("name: 'manageapi_register_provider'"), toolsSrc.indexOf("name: 'manageapi_gateway'"))
-    if (/force: \{ type: 'boolean'/.test(defBlock)) ok('参数 schema：force 是单类型 boolean')
-    else fail('参数 schema：force 是单类型 boolean', '没找到')
-    if (!/type: \[/.test(defBlock)) ok('工具 schema 里没有数组类型')
-    else fail('工具 schema 里没有数组类型', '出现了 type: [')
+    // ① settingsNs 用插件自己的，不再是 llm-pi-ai
+    if (!/CONFIGURABLE_SETTINGS_NS = 'llm-pi-ai'/.test(llmSrc)) ok('settingsNs 常量不再是 llm-pi-ai')
+    else fail('settingsNs 不再是 llm-pi-ai', '仍是 llm-pi-ai')
+    if (/ctx\.fiber[\s\S]{0,60}entry[\s\S]{0,60}options[\s\S]{0,30}\.id/.test(idxSrc)) ok('settingsNs 取插件自己的入口 id（ctx.fiber.entry.options.id）')
+    else fail('settingsNs 取插件入口 id', '没找到')
+    if (/settingsPath:\s*\[\s*'providers'/.test(llmSrc)) fail('settingsPath 指向根', "仍是 ['providers', ...]")
+    else ok('settingsPath 不再是 providers/<id>')
+    if (/settingsPath:\s*\[\s*\]/.test(llmSrc)) ok('settingsPath = []（不写 provider 块）')
+    else fail('settingsPath=[]', '没找到')
 
-    // ② 不传 force → 不写
-    let calls = 0
-    const syncOk = async () => { calls += 1; return { ok: true, reason: 'created', modelCount: 2, models: ['a', 'b'] } }
-    const noForce = await registerProviderTool({}, syncOk)
-    if (noForce.written === false && calls === 0) ok('不传 force 时不写、也不调用同步')
-    else fail('不传 force 时不写', JSON.stringify(noForce))
-    if (noForce.reason && /force/.test(noForce.reason)) ok('不传 force 时给出明确原因')
-    else fail('不传 force 时给原因', JSON.stringify(noForce))
-
-    // ③ force:true → 写入，结构化字段齐全
-    calls = 0
-    const wrote = await registerProviderTool({ force: true }, syncOk)
-    const shapeOk = wrote.written === true && wrote.modelCount === 2 && Array.isArray(wrote.models) &&
-      wrote.models.join(',') === 'a,b' && wrote.path === 'llm-pi-ai.providers.dsh-manage-api' &&
-      wrote.providerDeclared === 'created' && calls === 1
-    if (shapeOk) ok('force:true 时写入，返回 {written,path,modelCount,models,providerDeclared} 齐全', JSON.stringify(wrote))
-    else fail('force:true 写入结构', JSON.stringify(wrote))
-    // render 必须给 content 数组（宿主对它调 content.some）；裸字符串会抛
-    // `content.some is not a function`，实测过一次。这里连同形状一起断言。
-    const painted = renderRegisterProvider(wrote)
-    if (Array.isArray(painted) && painted[0]?.type === 'text' && /已写入模型服务商/.test(painted[0].text)) ok('有给人看的渲染（content 数组）')
-    else fail('有给人看的渲染（content 数组）', JSON.stringify(painted))
-
-    // ④ HMR 拒绝 → 返回 deferred 而不是抛错（且重试一次仍不行才 deferred）
-    let hmrCalls = 0
-    const hmr = async () => { hmrCalls += 1; return { ok: false, reason: 'HMR transactions cannot be nested' } }
-    let threw = null
-    let deferred
-    try { deferred = await registerProviderTool({ force: true }, hmr) } catch (e) { threw = e }
-    if (!threw) ok('HMR 拒绝时不抛错')
-    else fail('HMR 拒绝时不抛错', String(threw))
-    if (deferred.providerDeclared === 'deferred-hmr') ok('HMR 拒绝时 providerDeclared=deferred-hmr')
-    else fail('HMR 拒绝时状态', JSON.stringify(deferred))
-    if (/nested/.test(String(deferred.reason || ''))) ok('HMR 时保留底层原文')
-    else fail('HMR 时保留原文', JSON.stringify(deferred))
-    if (hmrCalls === 2) ok('HMR 时先让出事件循环再试一次（共 2 次）')
-    else fail('HMR 时重试一次', `实际调用 ${hmrCalls} 次`)
-
-    // ⑤ 底层错误原文透出（不是统一文案）
-    const keyFail = async () => ({ ok: false, reason: 'key', error: 'daemon 未就绪：The operation was aborted due to timeout' })
-    const kf = await registerProviderTool({ force: true }, keyFail)
-    if (kf.providerDeclared === 'failed' && /aborted due to timeout/.test(String(kf.reason))) ok('底层错误原文透出（不是统一文案）')
-    else fail('底层错误原文透出', JSON.stringify(kf))
-
-    // ⑥ 与 sync-models 同一条链：tool 只调注入的 syncProvider，index 注入的就是 profileSync
-    if (/registerProviderTool\(args, syncProvider\)/.test(toolsSrc)) ok('工具只调注入的 syncProvider（不另写一份逻辑）')
-    else fail('工具只调注入的 syncProvider', '没找到')
-    if (/syncProvider: \(\) => \(typeof profileSync === 'function' \? profileSync\(\)/.test(idxSrc2)) {
-      ok('index 注入的 syncProvider 就是 profileSync（与 /manage sync-models 同一函数）')
-    } else {
-      fail('index 注入 syncProvider=profileSync', '没找到')
+    // ② 整套写 profile 的机器已删除（grep 确认）
+    const banned = ['providerProfilePatch', 'writeProfile', 'profileSync', 'scheduleProfileRetry', 'scheduleHmrDefer', 'profileDeclared', 'autoDeclareProfile', 'sync-models']
+    const allLib = idxSrc + toolsSrc + cmdSrc + llmSrc
+    for (const word of banned) {
+      if (!new RegExp(word).test(allLib)) ok(`没有写 profile 的残留：${word}`)
+      else fail(`残留：${word}`, 'lib 里仍找得到')
     }
-  }
+    if (!/configEditor\.edit\(/.test(idxSrc)) ok('不再用 configEditor.edit 写用户配置')
+    else fail('不再写用户配置', '仍有 configEditor.edit')
 
-  // 语义动作 → (method, path) 映射：必须与写白名单逐条对齐（白名单只有 fork 那一份）
-  const actions = await import(pathToFileURL(join(root, 'lib', 'tool-actions.js')).href)
-  const verified = actions.verifyActionMap()
-  if (verified.ok) ok(`动作映射全部命中写白名单（${verified.checked} 条）`)
-  else fail('动作映射全部命中写白名单', verified.problems.join('；'))
+    // ③ 注册了 modelDiscovery（动态模型清单）
+    if (/registerModelDiscovery\(/.test(idxSrc)) ok('调用 llm.registerModelDiscovery 注册动态模型清单')
+    else fail('registerModelDiscovery', '没找到')
+    if (/registerModelDiscovery\(settingsNs/.test(idxSrc)) ok('modelDiscovery 用插件自己的 settingsNs 注册')
+    else fail('modelDiscovery settingsNs', '没找到')
+    if (/async \(request, signal\)[\s\S]{0,400}adapter\.listModels\(config\.dshProvider, signal\)/.test(idxSrc)) ok('discovery 复用 adapter.listModels 从网关 /v1/models 实时取')
+    else fail('discovery 复用 adapter.listModels', '没找到')
 
-  const rogue = actions.verifyActionEntries({ 'evil.write': { method: 'POST', path: () => '/api/not-allowed' } })
-  if (rogue.ok === false && rogue.problems.length === 1) ok('未授权的映射会被判定为失败（不静默通过）')
-  else fail('未授权的映射会被判定为失败', JSON.stringify(rogue))
+    // ④ 重复注册：replace 或幂等
+    if (/adapterHandle\.replace\(\[config\.dshProvider\]\)/.test(idxSrc)) ok('重复 apply 用 registration.replace 换路由（幂等）')
+    else fail('adapter replace', '没找到')
+    if (/DUPLICATE_DISCOVERY|already registered/.test(idxSrc)) ok('modelDiscovery 重复注册时按幂等跳过（不当失败）')
+    else fail('discovery 幂等', '没找到')
 
-  // 基准价：白名单已开放，映射必须命中
-  const benchUp = actions.resolveAction('benchmark.upsert')
-  const benchDel = actions.resolveAction('benchmark.delete', { key: 'deepseek-v4.1' })
-  if (benchUp.ok && benchUp.method === 'PUT' && benchUp.path === '/api/benchmarks'
-      && benchDel.ok && benchDel.method === 'DELETE' && benchDel.path === '/api/benchmarks/deepseek-v4.1') {
-    ok('benchmark 两条映射命中白名单（PUT / DELETE）', `${benchUp.path} / ${benchDel.path}`)
-  } else {
-    fail('benchmark 两条映射命中白名单', JSON.stringify([benchUp, benchDel]))
-  }
+    // ⑤ discovery 失败必须抛出（不被吞成空数组）
+    if (/const listed = await adapter\.listModels\(config\.dshProvider, signal\)/.test(idxSrc)
+      && !/listModels\(config\.dshProvider, signal\)[\s\S]{0,80}catch[\s\S]{0,80}return \[\]/.test(idxSrc)) {
+      ok('discovery 取清单失败会抛出（带原因），不假装 0 个模型')
+    } else {
+      fail('discovery 失败抛出', '可能被 catch 成空数组')
+    }
+    if (/ManageAPI \/v1\/models HTTP/.test(llmSrc)) ok('adapter.listModels 非 2xx 直接抛（原因可显示）')
+    else fail('listModels 抛错', '没找到')
 
-  // 网关 Key：白名单里有（面板手点可以），但工具层刻意不开放 —— 两类要分开
-  const rules = await import(pathToFileURL(join(root, 'lib', 'write-proxy.js')).href)
-  const keyCount = rules.WRITE_RULES.filter((r) => String(r.name || '').includes('网关Key')).length
-  const denied = actions.resolveAction('gatewayKey.delete')
-  if (denied.ok === false && /面板|网页版/.test(denied.reason) && /工具层/.test(denied.reason)) {
-    ok('gatewayKey 工具层不可用，且理由写明「面板可点、工具不给」', denied.reason)
-  } else fail('gatewayKey 工具层不可用且理由明确', JSON.stringify(denied))
-
-  if (keyCount >= 4) ok(`白名单含网关 Key 条目 ${keyCount} 条（供面板手点）`)
-  else fail('白名单含网关 Key 条目', String(keyCount))
-  if (rules.WRITE_RULES.some((r) => r.method === 'PUT' && r.pattern.test('/api/benchmarks'))
-      && rules.WRITE_RULES.some((r) => r.method === 'DELETE' && r.pattern.test('/api/benchmarks/x.y'))) {
-    ok('白名单含基准价写/删条目')
-  } else fail('白名单含基准价写/删条目', '缺 PUT 或 DELETE')
-
-  const okAction = actions.resolveAction('settings.patch')
-  if (okAction.ok && okAction.method === 'PATCH' && okAction.path === '/api/settings') {
-    ok('settings.patch 解析成 PATCH /api/settings')
-  } else fail('settings.patch 解析成 PATCH /api/settings', JSON.stringify(okAction))
-
-  const badParam = actions.resolveAction('provider.update', { id: '../etc' })
-  if (badParam.ok === false && badParam.status === 400) ok('参数不合法的 id 被拒（不发请求）')
-  else fail('参数不合法的 id 被拒（不发请求）', JSON.stringify(badParam))
-
-  if (registered.tools.every((t) => t.parameters && typeof t.parameters === 'object' && t.output && typeof t.output.render === 'function')) {
-    ok('每个工具都有 parameters 与 output.render')
-  } else fail('工具 schema 完整', '有工具缺 parameters/output.render')
-  if (registered.guards.length === 1) ok('注册了预算 guard')
-  else fail('注册了预算 guard', String(registered.guards.length))
-  if (registered.commands.length === 1 && registered.commands[0].name === 'manage' && typeof registered.commands[0].handler === 'function') {
-    ok('注册了 /manage 命令', registered.commands[0].description?.slice(0, 20) || '')
-  } else fail('注册了 /manage 命令', JSON.stringify(registered.commands.map((c) => c.name)))
-  if (registered.contexts.length === 1 && registered.contexts[0].name === 'manage-api') {
-    ok('注册了 systemPrompt.context', `order=${registered.contexts[0].order}`)
-  } else fail('注册了 systemPrompt.context', JSON.stringify(registered.contexts.map((c) => c.name)))
-
-  for (const entry of registered.effects) {
-    const fn = entry.dispose
-    if (typeof fn === 'function') await fn()
-    else if (fn && typeof fn.then === 'function') await fn
-  }
-  ok('所有 effect 的清理函数可调用')
-  if (typeof dispose === 'function') {
-    dispose()
-    ok('apply 返回值可调用')
+    // 既有能力别被删：取 Key 真实原因 + daemon 探活校正
+    if (/#lastKeyError/.test(llmSrc) && /get lastKeyError\(\)/.test(llmSrc)) ok('adapter 仍记录取 Key 失败的真实原因')
+    else fail('adapter lastKeyError', '没找到')
+    if (/apiKeyError/.test(idxSrc)) ok('/health 仍保留 apiKeyError 字段')
+    else fail('/health apiKeyError', '没找到')
+    const daemonSrc = await readFile(join(root, 'lib', 'daemon.js'), 'utf8')
+    if (/async function reconcileMode\(\)/.test(daemonSrc) && /await reconcileMode\(\)/.test(daemonSrc)) ok('daemon 探活校正 mode 仍在')
+    else fail('daemon reconcileMode', '没找到')
   }
 
   // ── [1c] 插件默认配置：能装到任意机器、首次加载不抢锁 ──
@@ -1027,7 +686,7 @@ try {
   const okRoute =
     own.api === 'openai-completions' &&
     own.baseURL === 'http://127.0.0.1:4319/v1' &&
-    own.apiKeyEnv === 'MANAGE_API_API_KEY' &&
+    !('apiKeyEnv' in own) &&
     own.displayName === 'DSH ManageAPI'
   const okIsolated = config.providers['manage-api'].models.length === 1 && config.providers['manage-api'].models[0].id === 'deepseek-v4.1-flash'
   if (okAppend && okIdem && okSel && okBad && okSnap && okRoute && okIsolated) {
@@ -1036,7 +695,7 @@ try {
     fail('自动 DSH 写入链路', JSON.stringify({ okAppend, okIdem, okSel, okBad, okSnap, okRoute, okIsolated, ids, own, saved }))
   }
 
-  // 已有的 provider 块只缺字段时用兜底值补齐（api / baseURL / apiKeyEnv / displayName）
+  // 已有的 provider 块只缺字段时用兜底值补齐（api / baseURL / displayName；不写 apiKeyEnv，避免宿主凭据校验报错）
   const bare = { providers: { [DSH_PROVIDER]: {} } }
   const bareRows = [{ entry: { id: 'include:llm-pi-ai' }, inherited: { providers: bare.providers }, override: {} }]
   const bareCtx = {
@@ -1059,9 +718,9 @@ try {
   const okFill =
     filled.api === 'openai-completions' &&
     filled.baseURL === 'http://127.0.0.1:4319/v1' &&
-    filled.apiKeyEnv === 'MANAGE_API_API_KEY' &&
+    !('apiKeyEnv' in filled) &&
     filled.displayName === 'DSH ManageAPI'
-  if (okFill) ok('自动 DSH：已有分组缺字段时补兜底路由字段', 'api/baseURL/apiKeyEnv/displayName')
+  if (okFill) ok('自动 DSH：已有分组缺字段时补兜底路由字段', 'api/baseURL/displayName（无 apiKeyEnv）')
   else fail('自动 DSH 兜底路由字段', JSON.stringify(filled))
 } catch (err) {
   fail('自动 DSH 写入链路', String(err && err.stack ? err.stack : err).slice(0, 800))
