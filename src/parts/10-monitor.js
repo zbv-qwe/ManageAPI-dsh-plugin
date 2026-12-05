@@ -901,7 +901,7 @@ function MonitorAddProvider(props) {
     h('div', { className: 'card-head' },
       h('div', null, h('h3', null, '新增站点'), h('div', { className: 'meta' }, '填地址和一个 Key，保存后自动探测系别并拉模型列表')),
       h('button', { type: 'button', className: 'ghost tiny', onClick: props.onCancel }, '关闭')),
-    h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: '8px', marginTop: '10px' } },
+    h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: '8px', marginTop: '8px' } },
       input('name', '站点名称，例如「凌风」'),
       input('baseUrl', 'API 端点，例如 https://api.example.com/v1'),
       input('siteUrl', '网站地址（可选，卡片上的「打开站点」）'),
@@ -951,7 +951,7 @@ function monitorGroupRow(st, providerId, ctx) {
     h('span', { title: st.name || '默认分组' }, st.name || h('span', { style: { color: 'var(--faint)' } }, '未指定分组')),
     h('span', { className: 'dim' }, st.count + ' 个模型'),
     h('span', { className: 'grow' }),
-    st.mixed ? h('span', { style: { color: 'var(--warn)', fontSize: '11px' } }, '混合') : null,
+    st.mixed ? h('span', { style: { color: 'var(--warn)', fontSize: 'var(--fs-1)' } }, '混合') : null,
     st.custom ? h('span', { className: 'badge warn' }, '自定义') : st.siteRatio !== '' ? h('span', { className: 'badge' }, '站点值') : null,
     st.siteRatio !== '' ? h('span', { className: 'dim' }, '站点 ×' + st.siteRatio) : null,
     h('input', {
@@ -1058,11 +1058,11 @@ function MonitorGroupPickPane(props) {
   }
 
   return h('div', { className: 'prov-detail', 'data-pane': 'pick' },
-    loadErr ? h('p', { className: 'hint', style: { color: 'var(--danger)', margin: '0 0 6px' } }, loadErr) : null,
+    loadErr ? h('p', { className: 'hint', style: { color: 'var(--danger)', margin: '0 0 8px' } }, loadErr) : null,
     !loadErr && !data ? h('p', { className: 'hint', style: { margin: 0 } }, '读取分组中…（首次会去站点拉分组，慢几秒）') : null,
     data
       ? [
-          h('p', { className: 'hint', style: { margin: '0 0 6px' } },
+          h('p', { className: 'hint', style: { margin: '0 0 8px' } },
             h('b', null, name),
             ' 共 ' + data.groups.length + ' 个分组，数据来自 ' + (data.source === 'channels' ? '「可用渠道」' : '「模型广场」') + '。',
             data.keyCount > 1 ? '选的分组只作用于选中的那把 Key。' : '',
@@ -1086,8 +1086,8 @@ function MonitorGroupPickPane(props) {
               return h('label', {
                 key: g.name,
                 style: {
-                  display: 'flex', alignItems: 'center', gap: '8px', padding: '5px 8px',
-                  borderRadius: '8px', cursor: 'pointer',
+                  display: 'flex', alignItems: 'center', gap: '8px', padding: '4px 8px',
+                  borderRadius: 'var(--radius-sm)', cursor: 'pointer',
                   background: selected === g.name ? 'var(--accent-soft)' : 'transparent',
                 },
                 onClick: function () { setSelected(g.name) },
