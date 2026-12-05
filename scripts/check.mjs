@@ -188,6 +188,89 @@ try {
     else fail('adapterState 初始 phase=idle', '没找到')
   }
 
+  // ── 「模型 × 站点」展开 + 钉站请求头 ──
+  // 回归防护：把模型按站点展开成多条是**用户可见**的行为（下拉里多出一排队「… · 甲站」）。
+  // 展开数算错 = 少一个站或重复一条；后缀不稳 = 历史会话里的模型 id 全部失效；
+  // 该带头的没带 = 用户以为钉住了，实际还是网关自己挑站。
+  {
+    const { ManageApiAdapter, expandModelRows, siteSuffixes, PIN_HEADER } = await import(
+      pathToFileURL(join(root, 'lib', 'llm-adapter.js')).href
+    )
+    const provider = 'dsh-manage-api'
+    const rows = [
+      { id: 'deepseek-v4.1-flash', name: 'deepseek-v4.1-flash', providerIds: ['p_aaaabbbb', 'p_ccccdddd'], providerNames: ['甲站', '乙站'] },
+      { id: 'glm-5.3', name: 'glm-5.3', providerIds: ['p_aaaabbbb'], providerNames: ['甲站'] },
+      { id: 'solo-model', name: 'solo-model' },
+    ]
+    const siteTotal = rows.reduce((n, r) => n + (Array.isArray(r.providerIds) ? r.providerIds.length : 0), 0)
+    const { models, entryById } = expandModelRows(provider, rows)
+    if (models.length === rows.length + siteTotal) ok(`展开数 = 模型数 + 模型×站数（${rows.length} + ${siteTotal} = ${models.length}）`)
+    else fail('展开数 = 模型数 + 模型×站数', `${models.length} ≠ ${rows.length + siteTotal}`)
+
+    if (suffixOf('p_aaaabbbb') === suffixOf('p_aaaabbbb')) ok('站点后缀稳定（同一个 providerId 永远同一个后缀）')
+    // eslint-disable-next-line no-inner-declarations
+    function suffixOf(pid) { return siteSuffixes([pid]).get(pid) }
+    const collided = siteSuffixes(['p_aaaabbbb', 'q_aaaabbbb'])
+    if (collided.get('p_aaaabbbb') !== collided.get('q_aaaabbbb')) ok('后 8 位撞车时退回整个 id（不会把两个站合成一个）')
+    else fail('后 8 位撞车时退回整个 id', JSON.stringify([...collided]))
+
+    const siteIds = models.filter((m) => m.id.includes(':')).map((m) => m.id)
+    if (siteIds.length === siteTotal) ok(`站点条目数 = ${siteTotal}`)
+    else fail('站点条目数', `${siteIds.length} ≠ ${siteTotal}`)
+    const named = models.find((m) => m.id.startsWith('deepseek-v4.1-flash:') && m.name.includes('乙站'))
+    if (named) ok(`站点条目显示名是「模型名 · 站点名」（${named.name}）`)
+    else fail('站点条目显示名是「模型名 · 站点名」', JSON.stringify(siteIds))
+    // 裸名必须排在最前、且 id 原样（老配置/老会话里存的就是它）
+    if (models.slice(0, rows.length).every((m) => rows.some((r) => r.id === m.id))) ok('裸名条目排在最前且 id 原样')
+    else fail('裸名条目排在最前且 id 原样', JSON.stringify(models.slice(0, rows.length).map((m) => m.id)))
+
+    // ---- 用假网关跑一遍 listModels → prepareCall → stream
+    const calls = []
+    const fakeFetch = async (url, init) => {
+      calls.push({ url: String(url), init })
+      if (String(url).endsWith('/models')) return { ok: true, json: async () => ({ data: rows }) }
+      return { ok: false, status: 400 }
+    }
+    const adapter = new ManageApiAdapter({
+      baseUrl: 'http://127.0.0.1:4319/v1', apiKey: 'fake-gateway-key', fetchImpl: fakeFetch,
+    })
+    const listed = await adapter.listModels(provider)
+    if (listed.length === models.length) ok(`listModels 返回 ${listed.length} 条（与纯函数一致）`)
+    else fail('listModels 与纯函数一致', `${listed.length} ≠ ${models.length}`)
+
+    const bareCall = await adapter.prepareCall(provider, 'deepseek-v4.1-flash')
+    if (!bareCall.headers[PIN_HEADER]) ok('裸名条目不带 pin 头（走网关智能决策）')
+    else fail('裸名条目不带 pin 头', String(bareCall.headers[PIN_HEADER]))
+
+    const siteId = models.find((m) => m.id.startsWith('deepseek-v4.1-flash:') && m.name.includes('乙站')).id
+    const siteCall = await adapter.prepareCall(provider, siteId)
+    if (siteCall.headers[PIN_HEADER] === 'p_ccccdddd') ok('站点条目带上正确的 providerId（乙站）')
+    else fail('站点条目带上正确的 providerId', String(siteCall.headers[PIN_HEADER]))
+
+    calls.length = 0
+    for await (const _chunk of siteCall.stream({ model: siteId, messages: [{ role: 'user', content: 'hi' }] })) { /* 只看请求 */ }
+    const sent = calls.find((c) => c.url.endsWith('/chat/completions'))
+    const sentBody = sent ? JSON.parse(sent.init.body) : null
+    if (sentBody && sentBody.model === 'deepseek-v4.1-flash') ok('发给网关的 model 是真实模型名（后缀已剥掉）')
+    else fail('发给网关的 model 是真实模型名', String(sentBody?.model))
+    if (sent && sent.init.headers[PIN_HEADER] === 'p_ccccdddd') ok('站点条目的流式请求也带 pin 头')
+    else fail('站点条目的流式请求也带 pin 头', String(sent?.init?.headers?.[PIN_HEADER]))
+
+    calls.length = 0
+    for await (const _chunk of bareCall.stream({ model: 'deepseek-v4.1-flash', messages: [{ role: 'user', content: 'hi' }] })) { /* 只看请求 */ }
+    const bareSent = calls.find((c) => c.url.endsWith('/chat/completions'))
+    if (bareSent && !bareSent.init.headers[PIN_HEADER]) ok('裸名的流式请求不带 pin 头')
+    else fail('裸名的流式请求不带 pin 头', String(bareSent?.init?.headers?.[PIN_HEADER]))
+
+    // 忽略名单里的模型不出现：网关的 /v1/models 已经把它们筛掉了（routeableOffers 过滤），
+    // 这里只钉住「展开不会从别处变出新模型」——每条 id 的根都必须来自网关给的行。
+    const roots = new Set(rows.map((r) => r.id))
+    const stray = models.map((m) => m.id.split(':')[0]).filter((id) => !roots.has(id))
+    if (stray.length === 0) ok('展开不会造出网关没给的模型（忽略名单里的不会漏进来）')
+    else fail('展开不会造出网关没给的模型', JSON.stringify(stray))
+    void entryById
+  }
+
   // 语义动作 → (method, path) 映射：必须与写白名单逐条对齐（白名单只有 fork 那一份）
   const actions = await import(pathToFileURL(join(root, 'lib', 'tool-actions.js')).href)
   const verified = actions.verifyActionMap()
