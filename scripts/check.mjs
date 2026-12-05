@@ -388,9 +388,12 @@ try {
     } else {
       fail('软降级记状态', '没找到 skipped/failed 分支')
     }
-    if (/profileError: String\(error && error\.message/.test(idxSrc)) ok('写入失败只记 profileError，不抛')
-    else if (/scheduleProfileRetry\(String\(error && error\.message/.test(idxSrc)) ok('写入失败只记 profileError，不抛（走重试）')
-    else fail('写入失败只记 profileError', '没找到')
+    if (/const reason = String\(error && error\.message \? error\.message : error\)/.test(idxSrc)
+      && /scheduleProfileRetry\(reason\)/.test(idxSrc)) {
+      ok('写入失败只记 profileError / 走重试，不向调用方抛')
+    } else {
+      fail('写入失败只记 profileError', '没找到')
+    }
     if (/profileDeclared: outcome\.reason === 'refreshed' \? 'refreshed' : 'created'/.test(idxSrc)) {
       ok('health 能区分 created / refreshed')
     } else {
@@ -457,6 +460,47 @@ try {
       ok('sync-models 走 force 刷新（手动入口）')
     } else {
       fail('sync-models 走 force 刷新', '没找到')
+    }
+
+    // HMR 嵌套 → 延后重试，不占重试额度（手动刷新插件时必然遇到）
+    if (/HMR_NESTED = \/HMR\|nested\/i/.test(idxSrc) && /profileDeclared: 'deferred-hmr'/.test(idxSrc)) {
+      ok('HMR 嵌套错误单独走 deferred-hmr（不记 failed）')
+    } else {
+      fail('HMR 嵌套错误单独走 deferred-hmr', '没找到')
+    }
+    if (/scheduleHmrDefer\(reason\)/.test(idxSrc) && !/scheduleHmrDefer[\s\S]{0,200}profileAttempts \+= 1/.test(idxSrc)) {
+      ok('延后重试不消耗重试次数（事务结束后能自己好）')
+    } else {
+      fail('延后重试不消耗重试次数', '没找到或仍加计数')
+    }
+    // 底层真实原因：adapter 记录 + health 暴露
+    const llmSrc = await readFile(join(root, 'lib', 'llm-adapter.js'), 'utf8')
+    if (/#lastKeyError/.test(llmSrc) && /get lastKeyError\(\)/.test(llmSrc)) {
+      ok('adapter 记录取 Key 失败的真实原因并对外暴露')
+    } else {
+      fail('adapter 记录取 Key 真实原因', '没找到')
+    }
+    if (/apiKeyError: ''/.test(idxSrc) && /apiKeyError: adapter\.lastKeyError/.test(idxSrc)) {
+      ok('/health 暴露 apiKeyError（不再是统一文案）')
+    } else {
+      fail('/health 暴露 apiKeyError', '没找到')
+    }
+    // daemon：mode 与 probe 不一致时以 probe 为准
+    const daemonSrc = await readFile(join(root, 'lib', 'daemon.js'), 'utf8')
+    if (/async function reconcileMode\(\)/.test(daemonSrc) && /await reconcileMode\(\)/.test(daemonSrc)) {
+      ok('start() 前用探活校正 mode（不缓存失败结果）')
+    } else {
+      fail('start() 前用探活校正 mode', '没找到')
+    }
+    if (/probe: lastProbe \? \{ ok: lastProbe\.ok/.test(daemonSrc)) {
+      ok('snapshot 暴露 probe 结果（判断 mode 的依据可见）')
+    } else {
+      fail('snapshot 暴露 probe 结果', '没找到')
+    }
+    if (/if \(health\.ok\) \{[\s\S]{0,120}mode = 'attached'/.test(daemonSrc)) {
+      ok('探活通过就把 mode 纠正成 attached（以 probe 为准）')
+    } else {
+      fail('探活通过纠正 mode', '没找到')
     }
   }
 
