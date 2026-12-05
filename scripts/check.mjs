@@ -14,6 +14,7 @@
 
 import { execFileSync } from 'node:child_process'
 import { readFile, readdir, access } from 'node:fs/promises'
+import { existsSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
@@ -134,10 +135,59 @@ try {
   if (registered.services.has("manageApi")) ok("通过 ctx.provide 暴露 manageApi")
   else fail('暴露 ctx.set(manageApi)', '没有 set')
 
+  // 工具面：3 个只读 + 5 个管理工具（管理工具来自 ManageAPI 那条支线）
   const toolNames = registered.tools.map((t) => t.name)
-  const expectedTools = ['manageapi_status', 'manageapi_models', 'manageapi_usage']
-  if (expectedTools.every((n) => toolNames.includes(n))) ok('注册 3 个工具', toolNames.join(', '))
-  else fail('注册 3 个工具', JSON.stringify(toolNames))
+  const expectedTools = [
+    'manageapi_status', 'manageapi_models', 'manageapi_usage',
+    'manageapi_sites', 'manageapi_gateway', 'manageapi_probe', 'manageapi_pricing', 'manageapi_ignore',
+  ]
+  if (expectedTools.every((n) => toolNames.includes(n))) ok('注册 8 个工具', toolNames.join(', '))
+  else fail('注册 8 个工具', JSON.stringify(toolNames))
+
+  // 语义动作 → (method, path) 映射：必须与写白名单逐条对齐（白名单只有 fork 那一份）
+  const actions = await import(pathToFileURL(join(root, 'lib', 'tool-actions.js')).href)
+  const verified = actions.verifyActionMap()
+  if (verified.ok) ok(`动作映射全部命中写白名单（${verified.checked} 条）`)
+  else fail('动作映射全部命中写白名单', verified.problems.join('；'))
+
+  const rogue = actions.verifyActionEntries({ 'evil.write': { method: 'POST', path: () => '/api/not-allowed' } })
+  if (rogue.ok === false && rogue.problems.length === 1) ok('未授权的映射会被判定为失败（不静默通过）')
+  else fail('未授权的映射会被判定为失败', JSON.stringify(rogue))
+
+  // 基准价：白名单已开放，映射必须命中
+  const benchUp = actions.resolveAction('benchmark.upsert')
+  const benchDel = actions.resolveAction('benchmark.delete', { key: 'deepseek-v4.1' })
+  if (benchUp.ok && benchUp.method === 'PUT' && benchUp.path === '/api/benchmarks'
+      && benchDel.ok && benchDel.method === 'DELETE' && benchDel.path === '/api/benchmarks/deepseek-v4.1') {
+    ok('benchmark 两条映射命中白名单（PUT / DELETE）', `${benchUp.path} / ${benchDel.path}`)
+  } else {
+    fail('benchmark 两条映射命中白名单', JSON.stringify([benchUp, benchDel]))
+  }
+
+  // 网关 Key：白名单里有（面板手点可以），但工具层刻意不开放 —— 两类要分开
+  const rules = await import(pathToFileURL(join(root, 'lib', 'write-proxy.js')).href)
+  const keyCount = rules.WRITE_RULES.filter((r) => String(r.name || '').includes('网关Key')).length
+  const denied = actions.resolveAction('gatewayKey.delete')
+  if (denied.ok === false && /面板|网页版/.test(denied.reason) && /工具层/.test(denied.reason)) {
+    ok('gatewayKey 工具层不可用，且理由写明「面板可点、工具不给」', denied.reason)
+  } else fail('gatewayKey 工具层不可用且理由明确', JSON.stringify(denied))
+
+  if (keyCount >= 4) ok(`白名单含网关 Key 条目 ${keyCount} 条（供面板手点）`)
+  else fail('白名单含网关 Key 条目', String(keyCount))
+  if (rules.WRITE_RULES.some((r) => r.method === 'PUT' && r.pattern.test('/api/benchmarks'))
+      && rules.WRITE_RULES.some((r) => r.method === 'DELETE' && r.pattern.test('/api/benchmarks/x.y'))) {
+    ok('白名单含基准价写/删条目')
+  } else fail('白名单含基准价写/删条目', '缺 PUT 或 DELETE')
+
+  const okAction = actions.resolveAction('settings.patch')
+  if (okAction.ok && okAction.method === 'PATCH' && okAction.path === '/api/settings') {
+    ok('settings.patch 解析成 PATCH /api/settings')
+  } else fail('settings.patch 解析成 PATCH /api/settings', JSON.stringify(okAction))
+
+  const badParam = actions.resolveAction('provider.update', { id: '../etc' })
+  if (badParam.ok === false && badParam.status === 400) ok('参数不合法的 id 被拒（不发请求）')
+  else fail('参数不合法的 id 被拒（不发请求）', JSON.stringify(badParam))
+
   if (registered.tools.every((t) => t.parameters && typeof t.parameters === 'object' && t.output && typeof t.output.render === 'function')) {
     ok('每个工具都有 parameters 与 output.render')
   } else fail('工具 schema 完整', '有工具缺 parameters/output.render')
@@ -159,6 +209,52 @@ try {
   if (typeof dispose === 'function') {
     dispose()
     ok('apply 返回值可调用')
+  }
+
+  // ── [1c] 插件默认配置：能装到任意机器、首次加载不抢锁 ──
+  //
+  // 回归防护：cordis.patch.yml 里原先写死了开发机的 Windows 路径
+  // （D:/AgentWorkPlace/DSH/ManageAPI）且 autoStart: true。换台机器加载时，
+  // 运行时目录指向不存在的位置，还可能在没有 daemon 时 spawn 出第二个进程抢锁。
+  {
+    const patch = await readFile(join(root, 'cordis.patch.yml'), 'utf8')
+    if (/[A-Za-z]:[\\/]/.test(patch)) fail('cordis.patch.yml 不含 Windows 盘符路径', patch.match(/[A-Za-z]:[\\/][^\n]*/)?.[0])
+    else ok('cordis.patch.yml 不含 Windows 盘符路径')
+    if (/^\s*runtimeDir:\s*""\s*$/m.test(patch)) ok('runtimeDir 默认为空（交给 lib/runtime.js 探测）')
+    else fail('runtimeDir 默认为空', '没找到 runtimeDir: ""')
+    if (/^\s*autoStart:\s*false\s*$/m.test(patch)) ok('patch 里 autoStart 默认 false')
+    else fail('patch 里 autoStart 默认 false', patch.slice(0, 200))
+
+    const idxSrc = await readFile(join(root, 'lib', 'index.js'), 'utf8')
+    if (/port:\s*4319,\s*\n\s*\/\*\*[\s\S]{0,400}?\*\/\s*\n\s*autoStart:\s*false,/.test(idxSrc) || /autoStart:\s*false,/.test(idxSrc)) {
+      ok('代码默认 autoStart 也是 false')
+    } else fail('代码默认 autoStart 也是 false', 'DEFAULT_CONFIG 仍是 true')
+
+    // package.json 的 bundle patch 与 client 声明必须指向真实文件
+    const pkg = JSON.parse(await readFile(join(root, 'package.json'), 'utf8'))
+    const patchPath = pkg?.dsh?.bundle?.patch
+    if (patchPath && existsSync(join(root, patchPath))) ok('dsh.bundle.patch 指向存在的文件', patchPath)
+    else fail('dsh.bundle.patch 指向存在的文件', String(patchPath))
+    if (!pkg?.dsh?.client || pkg.dsh.client.platform !== 'web') fail('dsh.client.platform === web', JSON.stringify(pkg?.dsh?.client))
+    else ok('dsh.client.platform === web')
+
+    // 空配置下运行时定位不崩；找不到就明确返回 null（而不是指向不存在的目录）
+    const runtime = await import(pathToFileURL(join(root, 'lib', 'runtime.js')).href)
+    const resolved = runtime.resolveRuntimeDir('')
+    if (resolved && typeof resolved === 'object' && (resolved.dir === null || runtime.isRuntimeDir(resolved.dir))) {
+      ok('空 runtimeDir 下定位安全（要么 null，要么是真运行时目录）', JSON.stringify({ dir: resolved.dir, source: resolved.source }))
+    } else fail('空 runtimeDir 下定位安全', JSON.stringify(resolved))
+    if (runtime.isRuntimeDir(null) === false && runtime.isRuntimeDir('/nope') === false) ok('isRuntimeDir 对空值/假路径返回 false')
+    else fail('isRuntimeDir 对空值/假路径返回 false')
+
+    // autoStart=false 且没有 daemon 时：不 spawn，状态停在 down 并给出原因
+    const daemonMod = await import(pathToFileURL(join(root, 'lib', 'daemon.js')).href)
+    const mgr = daemonMod.createDaemonManager({ port: 5999, autoStart: false, runtimeDir: null, runtimeSource: null, waitMs: 300, log: () => {} })
+    const snap = await mgr.start()
+    if (snap && snap.mode === 'down' && /autoStart/.test(String(snap.lastError || ''))) {
+      ok('autoStart=false 且无 daemon：不 spawn，停在 down 并说明原因', snap.lastError)
+    } else fail('autoStart=false 且无 daemon：不 spawn', JSON.stringify(snap))
+    await mgr.dispose()
   }
 
   // ── [1b] 同源代理路由：proxyEnabled=true 时必须注册 /api/manage-api ──
@@ -268,11 +364,16 @@ try {
     ['PATCH', '/api/offers/o-1'],
     ['PUT', '/api/decisions/deepseek-v4.1-flash/order'],
     ['POST', '/api/fx/refresh'],
+    ['PUT', '/api/benchmarks'],
+    ['DELETE', '/api/benchmarks/x'],
+    ['POST', '/api/gateway/keys'],
+    ['DELETE', '/api/gateway/keys/k1'],
   ]
   const rejected = [
     ['POST', '/api/free/platforms'],
-    ['POST', '/api/gateway/keys'],
-    ['DELETE', '/api/benchmarks/x'],
+    // 这两条从「必须拒绝」移出：按产品决定开放了
+    //   · 基准价写入/删除：价格数据、可逆，工具也放开
+    //   · 网关 Key 增删轮换：只给面板手点，工具层仍不可用（见 tool-actions 的 ACTION_UNAVAILABLE）
     ['PUT', '/api/offers/o-1'],
     ['POST', '/api/monitor/prune'],
     ['POST', '/api/providers/../secrets'],
@@ -788,19 +889,66 @@ try {
       if (hasToggle && !gw.includes('网页版（4319）打开网关')) ok('网关开关是真按钮（开/关按状态渲染，不再引导去网页版）')
       else fail('网关开关是真按钮（开/关按状态渲染，不再引导去网页版）', gw.slice(0, 160))
 
-      // KPI 卡重组（用户 2026-11-02 指定）：概览 5 卡定序，最大价差删除；站点页移出两卡
+      // 概览重做（2026-12-05 规格）：四数字 + 一个异常区，不放操作按钮、不放图表
       const ov = textOf(internals.OverviewView({
         api: { health: fixtureHealth, state: fixtureState, busy: false, reload() {}, restart() {} },
         health: fixtureHealth,
         state: fixtureState,
       }))
-      const order = ['站点', '总金额', '真实花费', '模型供给', '可横向比较']
+      const order = ['站点', '供给', '今日 token', '今日花费']
       const pos = order.map((t) => ov.indexOf(t))
       const ordered = pos.every((p, i) => p >= 0 && (i === 0 || p > pos[i - 1]))
-      if (ordered) ok('概览 KPI 顺序：站点→总金额→真实花费→模型供给→可横向比较', pos.join(','))
-      else fail('概览 KPI 顺序', JSON.stringify({ pos, order }))
+      if (ordered) ok('概览四数字顺序：站点→供给→今日 token→今日花费', pos.join(','))
+      else fail('概览四数字顺序', JSON.stringify({ pos, order }))
       if (!ov.includes('最大价差')) ok('概览已删「最大价差」卡（headline 已含同数）')
       else fail('概览已删「最大价差」卡', ov.slice(0, 160))
+
+      // ── 决策页「结论优先」：一行一模型、四要素齐全、默认收起（结构级断言）──
+      const clientSrc = await readFile(join(root, 'lib', 'client.js'), 'utf8')
+      const hasSummary = clientSrc.includes('function decisionSummaryRow')
+      if (hasSummary) ok('决策页有「结论优先」单行渲染函数 decisionSummaryRow')
+      else fail('决策页有 decisionSummaryRow', '没找到函数')
+
+      const four = [
+        ["className: 'simple-where'", '站点+分组 chip'],
+        ["h('i', null, '价格')", '价格'],
+        ["h('i', null, '有效成本')", '有效成本'],
+        ["className: 'simple-status'", '状态徽章'],
+        ["className: 'simple-reason'", '一行原因'],
+      ]
+      for (const [needle, label] of four) {
+        if (clientSrc.includes(needle)) ok(`决策单行含「${label}」`)
+        else fail(`决策单行含「${label}」`, needle)
+      }
+      if (clientSrc.includes("ctx.collapse[panelKey] !== 'open'")) ok('决策行默认收起（明细要看才展开）')
+      else fail('决策行默认收起', '没有 default-collapsed 判断')
+
+      // ── 站点页：一行一站点 + ⋯ 收纳次级操作（结构断言）──
+      if (clientSrc.includes("className: 'prov-row'")) ok('站点页用行式容器 prov-row（details/summary）')
+      else fail('站点页用行式容器 prov-row', '没找到')
+      if (clientSrc.includes('prov-row-head')) ok('每行有行头 prov-row-head')
+      else fail('每行有行头 prov-row-head', '没找到')
+      if (clientSrc.includes("className: 'prov-more'")) ok('行尾有「⋯」展开入口')
+      else fail('行尾有「⋯」展开入口', '没找到')
+      if (clientSrc.includes('prov-row-num')) ok('行内带关键数字（余额/已定价/Key）')
+      else fail('行内带关键数字', '没找到')
+      const secondary = ['账号登录', '分组倍率', '上移站点', '删除站点', '应用分组']
+      for (const label of secondary) {
+        if (clientSrc.includes(label)) ok(`次级操作「${label}」仍在（收进展开区）`)
+        else fail(`次级操作「${label}」仍在`, label)
+      }
+      if (/\.ma-root \.site-cards\{display:flex;flex-direction:column/.test(clientSrc)) ok('站点列表改成单列（一行一站，不再卡片网格）')
+      else fail('站点列表改成单列', '没找到 site-cards flex 规则')
+      if (clientSrc.includes('simple-reason" })') || clientSrc.includes("className: 'simple-reason'")) ok('原因小字可悬停看全文（title 同源）')
+      else fail('原因小字 title', '未找到')
+
+      // 新写/改写的三个片段里不许出现裸色值：颜色一律走主题变量
+      for (const part of ['05-overview.js', '60-decision.js']) {
+        const src = await readFile(join(root, 'src', 'parts', part), 'utf8')
+        const bare = src.match(/#[0-9a-fA-F]{3,8}\b|rgba?\(/g) || []
+        if (bare.length === 0) ok(`${part} 不含裸色值（颜色走主题变量）`)
+        else fail(`${part} 不含裸色值`, JSON.stringify(bare.slice(0, 5)))
+      }
 
       const mv = textOf(internals.MonitorView({
         api: { health: fixtureHealth, state: fixtureState, reload() {} },
@@ -810,15 +958,14 @@ try {
       if (!mv.includes('总余额') && !mv.includes('真实花费') && !mv.includes('余额概览') && !mv.includes('实时流量')) ok('站点页已移出「总余额 / 真实花费 / 余额概览 / 实时流量」')
       else fail('站点页已移出「总余额 / 真实花费 / 余额概览 / 实时流量」', mv.slice(0, 160))
 
-      // 两张运营卡（余额概览 / 实时流量）在概览页、位于「需要关注」上方
+      // 新规格：概览只留四数字 + 异常区；图表与站点速览表都搬走了（想看去各自页）
+      const issuesPos = ov.indexOf('需要关注')
       const chartPos = ov.indexOf('余额概览')
       const flowPos = ov.indexOf('实时流量')
-      const issuesPos = ov.indexOf('需要关注')
-      if (chartPos >= 0 && flowPos >= 0 && issuesPos >= 0 && chartPos < issuesPos && flowPos < issuesPos) {
-        ok('概览页有「余额概览 / 实时流量」，且排在需要关注之前', `chart@${chartPos} flow@${flowPos} issues@${issuesPos}`)
-      } else {
-        fail('概览页有「余额概览 / 实时流量」，且排在需要关注之前', JSON.stringify({ chartPos, flowPos, issuesPos }))
-      }
+      if (issuesPos >= 0 && chartPos < 0 && flowPos < 0) ok('概览＝四数字＋异常区（不再有余额概览/实时流量）', `issues@${issuesPos}`)
+      else fail('概览＝四数字＋异常区', JSON.stringify({ issuesPos, chartPos, flowPos }))
+      if (ov.indexOf('站点速览') < 0) ok('概览不再塞站点速览表（一页一主任务）')
+      else fail('概览不再塞站点速览表', ov.indexOf('站点速览'))
 
       // 站点数口径：概览卡片与横幅都用全量 providers.length（曾误用比价汇总的
       // summary.providerCount，只算有付费供给的站，和站点页对不上）
