@@ -388,8 +388,9 @@ try {
     } else {
       fail('软降级记状态', '没找到 skipped/failed 分支')
     }
-    if (/\.catch\(\(error\) => \{/.test(idxSrc) && /profileError/.test(idxSrc)) ok('写入失败只记 profileError，不抛')
-    else fail('写入失败只记 profileError', '没找到 catch')
+    if (/profileError: String\(error && error\.message/.test(idxSrc)) ok('写入失败只记 profileError，不抛')
+    else if (/scheduleProfileRetry\(String\(error && error\.message/.test(idxSrc)) ok('写入失败只记 profileError，不抛（走重试）')
+    else fail('写入失败只记 profileError', '没找到')
     if (/profileDeclared: outcome\.reason === 'refreshed' \? 'refreshed' : 'created'/.test(idxSrc)) {
       ok('health 能区分 created / refreshed')
     } else {
@@ -411,6 +412,35 @@ try {
     }
     if (/syncProfile: \(\) =>/.test(idxSrc)) ok('命令拿到的是 getter（不早于 adapter 初始化）')
     else fail('命令拿到的是 getter', '没找到')
+
+    // 建块的重试循环：daemon 往往在 apply 之后才就绪，一次失败不能记终态
+    if (/PROFILE_RETRY_INTERVAL_MS = 3000/.test(idxSrc) && /PROFILE_RETRY_MAX = 20/.test(idxSrc)) {
+      ok('profile 重试节奏：每 3 秒一次、最多 20 次（约 1 分钟）')
+    } else {
+      fail('profile 重试节奏', '没找到 3000/20')
+    }
+    if (/profileDeclared: 'pending', profileError: String\(reason/.test(idxSrc)) {
+      ok('首次失败转 pending（不记 failed）')
+    } else {
+      fail('首次失败转 pending', '没找到')
+    }
+    if (/if \(profileAttempts >= PROFILE_RETRY_MAX\)/.test(idxSrc) && /profileDeclared: 'failed', profileError: reason/.test(idxSrc)) {
+      ok('重试用尽转 failed 并保留最后一条原因')
+    } else {
+      fail('重试用尽转 failed 并保留原因', '没找到')
+    }
+    if (/if \(result\.ok\) \{\s*\n\s*\/\/ 写成功/.test(idxSrc) && /profileSettled = true/.test(idxSrc)) {
+      ok('成功后落定（profileSettled），不再重试')
+    } else {
+      fail('成功后落定', '没找到 profileSettled')
+    }
+    if (/if \(profileTimer\) clearTimeout\(profileTimer\)/.test(idxSrc)) ok('dispose 时清掉 profile 定时器')
+    else fail('dispose 时清掉 profile 定时器', '没找到')
+    if (/profileSync = async \(\) => \{/.test(idxSrc) && /writeProfile\(\{ force: true \}\)/.test(idxSrc)) {
+      ok('sync-models 走 force 刷新（手动入口）')
+    } else {
+      fail('sync-models 走 force 刷新', '没找到')
+    }
   }
 
   // 语义动作 → (method, path) 映射：必须与写白名单逐条对齐（白名单只有 fork 那一份）
