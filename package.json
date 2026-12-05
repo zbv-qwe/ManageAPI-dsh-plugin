@@ -1,7 +1,7 @@
 {
   "name": "dsh-manage-api",
   "version": "0.12.1",
-  "description": "ManageAPI for DeepSeek Harness: native settings panel, daemon lifecycle, live usage and traffic feedback.",
+  "description": "[社区] dsh 的 ManageAPI：原生设置面板、守护进程生命周期、实时用量及流量反馈。",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/ZYH1207/dsh-manage-api.git"

@@ -135,14 +135,17 @@ try {
   if (registered.services.has("manageApi")) ok("通过 ctx.provide 暴露 manageApi")
   else fail('暴露 ctx.set(manageApi)', '没有 set')
 
-  // 工具面：3 个只读 + 5 个管理工具（管理工具来自 ManageAPI 那条支线）
+  // 工具面：3 个只读 + 6 个管理工具（含手动刷新静态块模型清单）
   const toolNames = registered.tools.map((t) => t.name)
   const expectedTools = [
     'manageapi_status', 'manageapi_models', 'manageapi_usage',
-    'manageapi_sites', 'manageapi_gateway', 'manageapi_probe', 'manageapi_pricing', 'manageapi_ignore',
+    'manageapi_sites', 'manageapi_refresh_models', 'manageapi_gateway', 'manageapi_probe', 'manageapi_pricing', 'manageapi_ignore',
   ]
-  if (expectedTools.every((n) => toolNames.includes(n))) ok('注册 8 个工具', toolNames.join(', '))
-  else fail('注册 8 个工具', JSON.stringify(toolNames))
+  if (expectedTools.every((n) => toolNames.includes(n)) && toolNames.length === expectedTools.length) {
+    ok(`注册 ${expectedTools.length} 个工具`, toolNames.join(', '))
+  } else {
+    fail(`注册 ${expectedTools.length} 个工具`, JSON.stringify(toolNames))
+  }
 
   // ── 工具 schema 不允许数组类型（DSH 的 plainToolSchema 只认单类型字符串）──
   // 实测踩过：type: ['string','number'] 会让宿主直接拒收整条工具注册，
@@ -224,6 +227,22 @@ try {
     if (models.slice(0, rows.length).every((m) => rows.some((r) => r.id === m.id))) ok('裸名条目排在最前且 id 原样')
     else fail('裸名条目排在最前且 id 原样', JSON.stringify(models.slice(0, rows.length).map((m) => m.id)))
 
+    // ---- 站点短码：优先用网关下发的 providerSlugs，缺失才回退 slice(-8) ----
+    const slugRows = [
+      { id: 'm1', name: 'm1', providerIds: ['p_80c372b1', 'p_d204c0cf'], providerNames: ['rapid', '秋'], providerSlugs: ['rapid', 'qiu'] },
+      { id: 'm2', name: 'm2', providerIds: ['p_aaaabbbb'], providerNames: ['旧站'] },
+    ]
+    const slugExpand = expandModelRows(provider, slugRows)
+    const slugIds = slugExpand.models.map((m) => m.id)
+    if (slugIds.includes('m1:rapid') && slugIds.includes('m1:qiu')) ok('有 providerSlugs 时站点 id 用网关短码')
+    else fail('站点 id 用短码', JSON.stringify(slugIds))
+    if (slugIds.includes('m2:aaaabbbb')) ok('网关没给 slug 时回退 providerId 后 8 位')
+    else fail('缺失 slug 回退 slice(-8)', JSON.stringify(slugIds))
+    if (slugExpand.entryById.get('m1:qiu')?.providerId === 'p_d204c0cf') ok('#siteIndex 仍记 providerId（pin 头用它，不用 slug）')
+    else fail('#siteIndex providerId', JSON.stringify(slugExpand.entryById.get('m1:qiu')))
+    if (slugExpand.entryById.get('m1:rapid')?.providerId === 'p_80c372b1') ok('短码 rapid 反查回正确 providerId')
+    else fail('短码反查 providerId', JSON.stringify(slugExpand.entryById.get('m1:rapid')))
+
     // ---- 元数据只透传事实：给了就带、没给就不出现、绝不出现编的 131072 ----
     const metaRows = [
       { id: 'm-ctx', name: 'm-ctx', context_window: 128000, max_tokens: 8192, input_modalities: ['text', 'image'], providerIds: ['p_aaaabbbb'], providerNames: ['甲站'] },
@@ -297,108 +316,57 @@ try {
     void entryById
   }
 
-  // ── 「模型服务商」列表可见性：必须调 registerConfigurableProviders ──
-  // 回归防护：只注册 adapter 时，DS Bot 的「模型服务商」列表永远看不到 ManageAPI
-  // （那个列表只遍历 configurable provider）。这条一旦被删，功能会静默消失。
-  {
-    const { declareConfigurableProvider } = await import(
-      pathToFileURL(join(root, 'lib', 'llm-adapter.js')).href
-    )
-    const idxSrc = await readFile(join(root, 'lib', 'index.js'), 'utf8')
-    if (/declareConfigurableProvider\(llm/.test(idxSrc)) ok('index 调用了 declareConfigurableProvider（与 registerAdapter 并存）')
-    else fail('index 调用了 declareConfigurableProvider', '没找到调用')
-    if (/registerAdapter\(\[config\.dshProvider\]/.test(idxSrc)) ok('registerAdapter 仍然保留（两条并存，不是替换）')
-    else fail('registerAdapter 仍然保留', '被删掉了')
-    if (/configurable:\s*false/.test(idxSrc) && /configurablePhase/.test(idxSrc)) ok('/health 能看出 configurable 是否声明成功')
-    else fail('/health 能看出 configurable 状态', 'adapterState 里没有 configurable 字段')
-
-    // 成功路径：宿主接口被调用，entry 四个字段齐全
-    const seen = []
-    const fakeOk = { registerConfigurableProviders: (entries) => { seen.push(entries); return () => {} } }
-    const r1 = declareConfigurableProvider(fakeOk, { providerId: 'dsh-manage-api', displayName: 'ManageAPI 网关' })
-    if (r1.ok) ok('声明成功返回 ok')
-    else fail('声明成功返回 ok', JSON.stringify(r1))
-    const entry = seen[0]?.[0] || {}
-    if (entry.provider === 'dsh-manage-api' && entry.displayName && entry.settingsNs === 'manage-api'
-      && Array.isArray(entry.settingsPath) && entry.settingsPath.length === 0) {
-      ok('entry 字段齐全且用插件自己的 settingsNs（settingsPath=[] 不写 profile 块）', JSON.stringify(entry))
-    } else {
-      fail('entry 字段齐全 / settingsNs=manage-api / settingsPath=[]', JSON.stringify(entry))
-    }
-    if (typeof r1.dispose === 'function') ok('返回 dispose 句柄（fiber 释放时撤销）')
-    else fail('返回 dispose 句柄', String(typeof r1.dispose))
-
-    // 宿主没有这个方法 → 软降级，不抛
-    const r2 = declareConfigurableProvider({}, { providerId: 'x', displayName: 'y' })
-    if (r2.ok === false && r2.reason === 'no-registerConfigurableProviders') ok('宿主没有该接口时软降级（不抛）')
-    else fail('宿主没有该接口时软降级', JSON.stringify(r2))
-
-    // 宿主抛错（例如重复声明）→ 软降级并带回原文
-    const r3 = declareConfigurableProvider(
-      { registerConfigurableProviders: () => { throw new Error('configurable provider "x" is already declared') } },
-      { providerId: 'x', displayName: 'y' },
-    )
-    if (r3.ok === false && /already declared/.test(r3.error)) ok('宿主抛错时软降级并把原文带回来')
-    else fail('宿主抛错时软降级', JSON.stringify(r3))
-
-    // 空字段在本地就挡掉（宿主的英文报错用户看不懂）
-    const r4 = declareConfigurableProvider({ registerConfigurableProviders: () => () => {} }, { providerId: '', displayName: 'y' })
-    if (r4.ok === false && r4.reason === 'invalid-entry') ok('空 provider 在本地就被挡掉')
-    else fail('空 provider 在本地就被挡掉', JSON.stringify(r4))
-  }
-
-  // ── 接入方式改造：插件自己的 settings 命名空间 + 动态模型发现（抄 dsh-gateway-provider）──
-  // 旧方案把 settingsNs 写成 'llm-pi-ai'，掉进宿主官方模型层的 schema/凭据校验，
-  // 引发 apiKeyEnv 报错、models 必填、写配置撞 HMR 一整套 bug。新方案不写任何 profile 块。
+  // ── 收尾：只保留 adapter；列表来源是静态块，另给手动刷新入口 ──
+  // 上一版加的 configurable + modelDiscovery 是重复的路（列表里根本不显示），
+  // 却让每次打开模型页都打一次网关 /v1/models → 卡几秒。这里钉住「已撤掉」。
   {
     const idxSrc = await readFile(join(root, 'lib', 'index.js'), 'utf8')
     const llmSrc = await readFile(join(root, 'lib', 'llm-adapter.js'), 'utf8')
     const toolsSrc = await readFile(join(root, 'lib', 'tools.js'), 'utf8')
     const cmdSrc = await readFile(join(root, 'lib', 'commands.js'), 'utf8')
 
-    // ① settingsNs 用插件自己的，不再是 llm-pi-ai
-    if (!/CONFIGURABLE_SETTINGS_NS = 'llm-pi-ai'/.test(llmSrc)) ok('settingsNs 常量不再是 llm-pi-ai')
-    else fail('settingsNs 不再是 llm-pi-ai', '仍是 llm-pi-ai')
-    if (/ctx\.fiber[\s\S]{0,60}entry[\s\S]{0,60}options[\s\S]{0,30}\.id/.test(idxSrc)) ok('settingsNs 取插件自己的入口 id（ctx.fiber.entry.options.id）')
-    else fail('settingsNs 取插件入口 id', '没找到')
-    if (/settingsPath:\s*\[\s*'providers'/.test(llmSrc)) fail('settingsPath 指向根', "仍是 ['providers', ...]")
-    else ok('settingsPath 不再是 providers/<id>')
-    if (/settingsPath:\s*\[\s*\]/.test(llmSrc)) ok('settingsPath = []（不写 provider 块）')
-    else fail('settingsPath=[]', '没找到')
+    // ① 不再调 configurable / discovery
+    if (!/registerConfigurableProviders\(/.test(idxSrc + llmSrc)) ok('不再调用 registerConfigurableProviders')
+    else fail('不再调用 registerConfigurableProviders', '仍能在 lib 里找到')
+    if (!/registerModelDiscovery\(/.test(idxSrc + llmSrc)) ok('不再调用 registerModelDiscovery（去掉模型页的实时网络调用）')
+    else fail('不再调用 registerModelDiscovery', '仍能在 lib 里找到')
+    if (!/declareConfigurableProvider/.test(llmSrc)) ok('适配层不再导出 configurable 声明函数')
+    else fail('declareConfigurableProvider 已删', '还留着')
 
-    // ② 整套写 profile 的机器已删除（grep 确认）
+    // ② 仍保留 registerAdapter（请求转发必须有）
+    if (/llm\.registerAdapter\(\[config\.dshProvider\], adapter\)/.test(idxSrc)) ok('仍调用 registerAdapter（请求转发还需要它）')
+    else fail('仍调用 registerAdapter', '没找到')
+    if (/adapterHandle\.replace\(\[config\.dshProvider\]\)/.test(idxSrc)) ok('重复 apply 仍用 replace 幂等换路由')
+    else fail('adapter replace', '没找到')
+
+    // ③ 手动刷新入口：存在、只换 models、幂等、块不存在不新建
+    if (/name: 'manageapi_refresh_models'/.test(toolsSrc)) ok('提供手动刷新入口 manageapi_refresh_models')
+    else fail('刷新入口存在', '没找到')
+    if (/refreshModels: \(\) =>/.test(idxSrc) && /registerTools\(\{/.test(idxSrc)) ok('index 把刷新函数注入工具（getter 形式）')
+    else fail('刷新函数注入工具', '没找到')
+    if (/adapter\.listModels\(config\.dshProvider\)/.test(idxSrc)) ok('刷新从网关 /v1/models 取清单（与 adapter 同源）')
+    else fail('刷新清单来源', '没找到')
+    if (/providers\[config\.dshProvider\] = \{ \.\.\.block, models \}/.test(idxSrc)) ok('刷新只替换 models（其它字段用 ...block 原样保留）')
+    else fail('刷新只换 models', '没找到')
+    if (/reason: 'unchanged'/.test(idxSrc)) ok('模型清单一致时 changed:false（幂等）')
+    else fail('刷新幂等', '没找到 unchanged')
+    if (/reason: 'no-block'/.test(idxSrc) && !/providers\[config\.dshProvider\] = \{[\s\S]{0,200}displayName/.test(idxSrc)) {
+      ok('块不存在时返回 no-block，不新建（不复活写配置）')
+    } else {
+      fail('块不存在不新建', '可能仍会建块')
+    }
+    if (/configEditor\.edit\(row\.entry/.test(idxSrc)) ok('刷新走 configEditor.edit（不手改文件）')
+    else fail('刷新走 configEditor.edit', '没找到')
+    if (/refreshPhase: 'edit-failed'|reason: 'edit-failed'/.test(idxSrc)) ok('刷新失败软降级并带回原因')
+    else fail('刷新失败软降级', '没找到')
+
+    // ④ 没有任何「写 profile」的其它残留
     const banned = ['providerProfilePatch', 'writeProfile', 'profileSync', 'scheduleProfileRetry', 'scheduleHmrDefer', 'profileDeclared', 'autoDeclareProfile', 'sync-models']
-    const allLib = idxSrc + toolsSrc + cmdSrc + llmSrc
+    const allLib = idxSrc + llmSrc + toolsSrc + cmdSrc
     for (const word of banned) {
       if (!new RegExp(word).test(allLib)) ok(`没有写 profile 的残留：${word}`)
       else fail(`残留：${word}`, 'lib 里仍找得到')
     }
-    if (!/configEditor\.edit\(/.test(idxSrc)) ok('不再用 configEditor.edit 写用户配置')
-    else fail('不再写用户配置', '仍有 configEditor.edit')
-
-    // ③ 注册了 modelDiscovery（动态模型清单）
-    if (/registerModelDiscovery\(/.test(idxSrc)) ok('调用 llm.registerModelDiscovery 注册动态模型清单')
-    else fail('registerModelDiscovery', '没找到')
-    if (/registerModelDiscovery\(settingsNs/.test(idxSrc)) ok('modelDiscovery 用插件自己的 settingsNs 注册')
-    else fail('modelDiscovery settingsNs', '没找到')
-    if (/async \(request, signal\)[\s\S]{0,400}adapter\.listModels\(config\.dshProvider, signal\)/.test(idxSrc)) ok('discovery 复用 adapter.listModels 从网关 /v1/models 实时取')
-    else fail('discovery 复用 adapter.listModels', '没找到')
-
-    // ④ 重复注册：replace 或幂等
-    if (/adapterHandle\.replace\(\[config\.dshProvider\]\)/.test(idxSrc)) ok('重复 apply 用 registration.replace 换路由（幂等）')
-    else fail('adapter replace', '没找到')
-    if (/DUPLICATE_DISCOVERY|already registered/.test(idxSrc)) ok('modelDiscovery 重复注册时按幂等跳过（不当失败）')
-    else fail('discovery 幂等', '没找到')
-
-    // ⑤ discovery 失败必须抛出（不被吞成空数组）
-    if (/const listed = await adapter\.listModels\(config\.dshProvider, signal\)/.test(idxSrc)
-      && !/listModels\(config\.dshProvider, signal\)[\s\S]{0,80}catch[\s\S]{0,80}return \[\]/.test(idxSrc)) {
-      ok('discovery 取清单失败会抛出（带原因），不假装 0 个模型')
-    } else {
-      fail('discovery 失败抛出', '可能被 catch 成空数组')
-    }
-    if (/ManageAPI \/v1\/models HTTP/.test(llmSrc)) ok('adapter.listModels 非 2xx 直接抛（原因可显示）')
-    else fail('listModels 抛错', '没找到')
 
     // 既有能力别被删：取 Key 真实原因 + daemon 探活校正
     if (/#lastKeyError/.test(llmSrc) && /get lastKeyError\(\)/.test(llmSrc)) ok('adapter 仍记录取 Key 失败的真实原因')
@@ -409,7 +377,6 @@ try {
     if (/async function reconcileMode\(\)/.test(daemonSrc) && /await reconcileMode\(\)/.test(daemonSrc)) ok('daemon 探活校正 mode 仍在')
     else fail('daemon reconcileMode', '没找到')
   }
-
   // ── [1c] 插件默认配置：能装到任意机器、首次加载不抢锁 ──
   //
   // 回归防护：cordis.patch.yml 里原先写死了开发机的 Windows 路径
@@ -1398,6 +1365,208 @@ try {
       } else fail('占位入口状态', JSON.stringify(placeholders.map((p) => p.disabled)))
     } catch (err) {
       fail('指标/审计占位入口', String(err && err.message ? err.message : err))
+    }
+
+    // ── Key 的「模型范围」：all ↔ picked 序列化 / 去重 / 回显（2026-12-06）──
+    try {
+      const mode = internals.gwScopeMode
+      const offersOf = internals.gwScopeOffers
+      const payload = internals.gwScopePayload
+      const flatten = internals.gwScopeFlatten
+      if (!mode || !offersOf || !payload || !flatten) throw new Error('scope helpers 未导出')
+
+      // 1) 模式判定：null / enabled:false / 缺字段 → all；picked → picked
+      const modes = [
+        mode(null), mode(undefined), mode({}), mode({ enabled: false }), mode({ enabled: true, mode: 'all' }),
+      ]
+      if (modes.every((m) => m === 'all') && mode({ enabled: true, mode: 'picked', offers: [] }) === 'picked') {
+        ok('模型范围：all 判定（null / 未启用 / mode=all）与 picked 判定')
+      } else fail('模型范围模式判定', JSON.stringify(modes))
+
+      // 2) all ↔ picked 序列化
+      const allPayload = payload('all', [{ modelKey: 'x', providerId: 'p1' }])
+      const pickedPayload = payload('picked', [{ modelKey: 'k3', providerId: 'p1' }, { modelKey: 'k3', providerId: 'p2' }])
+      const allOk = allPayload.enabled === false && allPayload.mode === 'all' && allPayload.offers === undefined
+      const pickedOk = pickedPayload.enabled === true && pickedPayload.mode === 'picked' && pickedPayload.offers.length === 2
+      if (allOk && pickedOk) ok('模型范围：切「全部」发 {enabled:false,mode:all}、切「自定义」发 {enabled:true,mode:picked,offers}')
+      else fail('模型范围序列化', JSON.stringify({ allPayload, pickedPayload }))
+
+      // 3) offers 去重（同 modelKey+providerId 只留一条，跨站同模型保留）
+      const dedup = payload('picked', [
+        { modelKey: 'k3', providerId: 'p1' },
+        { modelKey: 'k3', providerId: 'p1' },
+        { modelKey: 'k3', providerId: 'p2' },
+      ]).offers
+      if (dedup.length === 2 && dedup[0].providerId === 'p1' && dedup[1].providerId === 'p2') {
+        ok('模型范围：offers 按 modelKey+providerId 去重，同模型跨站各自保留', JSON.stringify(dedup))
+      } else fail('模型范围去重', JSON.stringify(dedup))
+
+      // 4) 回显还原：存进去的 offers 再读出来一致（含站点）
+      const roundTrip = offersOf({ enabled: true, mode: 'picked', offers: [{ modelKey: 'm', providerId: 'p2' }, { modelKey: 'm', providerId: 'p2' }] })
+      if (roundTrip.length === 1 && roundTrip[0].modelKey === 'm' && roundTrip[0].providerId === 'p2') {
+        ok('模型范围回显：picked 的 offers 还原成勾选态（去重后 1 条）')
+      } else fail('模型范围回显', JSON.stringify(roundTrip))
+      if (offersOf(null).length === 0 && offersOf({ enabled: false }).length === 0) ok('模型范围：全部态下没有勾选项')
+      else fail('模型范围全部态', 'should be empty')
+
+      // 5) 老形状 {enabled:true, models:[...]}：保留 modelKey、站点为空（界面提示无法还原，不猜）
+      const legacy = offersOf({ enabled: true, models: ['x', 'y'] })
+      if (legacy.length === 2 && legacy[0].modelKey === 'x' && legacy[0].providerId === '') {
+        ok('模型范围：老 models[] 形状能读出 modelKey，站点留空（不猜站点）', JSON.stringify(legacy))
+      } else fail('模型范围老形状', JSON.stringify(legacy))
+
+      // 6) 扁平化：同站同模型的重复分组只留一条，且带站名/分组名
+      const flat = flatten({ sites: [{ id: 'p1', name: '秋', groups: [{ name: 'g1', models: [{ id: 'k3', name: 'k3' }] }, { name: 'g2', models: [{ id: 'k3' }, { id: 'm', name: 'm' }] }] }] })
+      if (flat.length === 2 && flat[0].siteName === '秋' && flat[1].modelKey === 'm') {
+        ok('模型范围：modelOptions 扁平化并去重（同站同模型只一条）', flat.length + ' 项')
+      } else fail('模型范围扁平化', JSON.stringify(flat))
+
+      // 7) 渲染：每把 Key 都有「模型范围」，默认显示「全部模型，走智能择优」
+      const scopeFixture = {
+        ...fixtureState,
+        state: {
+          ...fixtureState.state,
+          gateway: {
+            enabled: true,
+            keys: [
+              { id: 'gk1', name: 'pi chat', tail: 'a12e', enabled: true, monthlyTokenLimit: null, modelAccess: null, createdAt: '2026-10-28T07:11:44.345Z' },
+              { id: 'gk2', name: '拣选', tail: 'b9c1', enabled: true, monthlyTokenLimit: null, modelAccess: { enabled: true, mode: 'picked', offers: [{ modelKey: 'k3', providerId: 'p1' }] }, createdAt: '2026-11-02T03:00:00.000Z' },
+            ],
+            modelOptions: { sites: [{ id: 'p1', name: '秋', groups: [{ name: '国模一组', models: [{ id: 'k3', name: 'k3' }, { id: 'm1', name: 'm1' }] }] }] },
+          },
+        },
+      }
+      const scopeText = textOf(internals.GatewayView({
+        api: { health: fixtureHealth, state: scopeFixture, reload() {} },
+        health: fixtureHealth,
+        state: scopeFixture,
+      })).replace(/\s+/g, ' ')
+      const scopeCount = (scopeText.match(/模型范围/g) || []).length
+      if (scopeCount === 2 && scopeText.includes('全部模型，走智能择优') && scopeText.includes('只放 1 条（模型 × 站点）')) {
+        ok('网关页：每把 Key 都有「模型范围」，全部 / 自定义 摘要各自正确', scopeCount + ' 把')
+      } else fail('网关页模型范围渲染', scopeText.slice(0, 260))
+      if (scopeText.includes('保存范围') && (scopeText.match(/保存范围/g) || []).length === 2) {
+        ok('网关页：每把 Key 有「保存范围」按钮')
+      } else fail('保存范围按钮', String((scopeText.match(/保存范围/g) || []).length))
+      if (scopeText.includes('秋') && scopeText.includes('国模一组') && scopeText.includes('k3')) {
+        ok('网关页：自定义态展开 站点→分组→模型 树')
+      } else fail('模型树渲染', scopeText.slice(0, 260))
+      const srcGw = await readFile(join(root, 'src', 'parts', '30-gateway.js'), 'utf8')
+      if (srcGw.includes("writeOp('PATCH', '/api/gateway/keys/' + encodeURIComponent(key.id), { modelAccess: modelAccess })")) {
+        ok('保存走 PATCH /api/gateway/keys/:id 带 modelAccess')
+      } else fail('保存接线', 'missing PATCH modelAccess')
+      if (srcGw.includes("key: key.id + ':scope'") && srcGw.includes('React.useState(initialMap)')) {
+        ok('勾选草稿挂在独立组件上（按 key.id 挂载，轮询重渲染不丢未保存勾选）')
+      } else fail('勾选草稿持久化', 'missing scope key or initialMap')
+    } catch (err) {
+      fail('模型范围（all/picked/去重/回显）', String(err && err.message ? err.message : err))
+    }
+
+    // ── 「对外输出」：四级规则汇总/去重、all↔custom、回显、渲染（2026-12-06）──
+    try {
+      const exMode = internals.gwExposeMode
+      const exPayload = internals.gwExposePayload
+      const exSelection = internals.gwExposeSelection
+      const exRulesFrom = internals.gwExposeRulesFrom
+      const exDedupe = internals.gwExposeDedupe
+      const exCount = internals.gwExposeCount
+      if (!exMode || !exPayload || !exSelection || !exRulesFrom || !exDedupe) throw new Error('expose helpers 未导出')
+
+      // 1) all ↔ custom 判定与载荷
+      const modeOk = exMode(null) === 'all' && exMode({}) === 'all' && exMode({ mode: 'all' }) === 'all' && exMode({ mode: 'custom', rules: [] }) === 'custom'
+      const allP = exPayload('all', [{ type: 'site', providerId: 'p1' }])
+      const cusP = exPayload('custom', [{ type: 'site', providerId: 'p1' }])
+      const payOk = allP.mode === 'all' && allP.rules.length === 0 && cusP.mode === 'custom' && cusP.rules.length === 1
+      if (modeOk && payOk) ok('对外输出：all↔custom 判定与载荷（all 带空 rules）')
+      else fail('对外输出序列化', JSON.stringify({ modeOk, allP, cusP }))
+
+      // 2) 四级规则都能生成
+      const GKEY = 'p2' + '\u0000' + '国模一组'
+      const sel = { sites: { p1: true }, groups: {}, models: { k3: true }, keys: { gk1: true } }
+      sel.groups[GKEY] = true
+      const rules = exRulesFrom(sel)
+      const types = rules.map((r) => r.type).sort().join(',')
+      if (rules.length === 4 && types === 'group,key,model,site') {
+        ok('对外输出：整站 / 整分组 / 单模型 / 整把 Key 四级都能生成规则', rules.length + ' 条')
+      } else fail('四级规则生成', JSON.stringify(rules))
+      const groupRule = rules.find((r) => r.type === 'group')
+      if (groupRule && groupRule.providerId === 'p2' && groupRule.group === '国模一组') ok('对外输出：分组规则拆出 providerId + group')
+      else fail('分组规则字段', JSON.stringify(groupRule))
+
+      // 3) 去重：重复节点只留一条
+      const dup = exDedupe([
+        { type: 'site', providerId: 'p1' },
+        { type: 'site', providerId: 'p1' },
+        { type: 'model', modelKey: 'k3' },
+        { type: 'model', modelKey: 'k3', extra: 'junk' },
+        { type: 'bogus' },
+      ])
+      if (dup.length === 2 && dup.every((r) => r.extra === undefined)) {
+        ok('对外输出：规则去重并剥掉多余字段、非法类型被丢弃', JSON.stringify(dup))
+      } else fail('规则去重', JSON.stringify(dup))
+
+      // 4) 回显：rules → 勾选态（四类各自还原）+ 数量
+      const echo = exSelection({ mode: 'custom', rules: rules })
+      const echoOk = echo.sites.p1 && echo.groups[GKEY] && echo.models.k3 && echo.keys.gk1
+      if (echoOk && exCount(echo) === 4) ok('对外输出：按 expose.rules 回显四类勾选态（共 4 个节点）')
+      else fail('对外输出回显', JSON.stringify(echo))
+      if (exCount(exSelection(null)) === 0) ok('对外输出：全部态没有勾选节点')
+      else fail('全部态勾选', 'should be 0')
+
+      // 5) 渲染：默认全部 / 自定义显示四级树
+      const exFixtureAll = {
+        ...fixtureState,
+        state: {
+          ...fixtureState.state,
+          gateway: {
+            enabled: true,
+            keys: [{ id: 'gk1', name: 'pi chat', tail: 'a12e', enabled: true, modelAccess: null, createdAt: '2026-10-28T07:11:44.345Z' }],
+            expose: { mode: 'all', rules: [] },
+            modelOptions: { sites: [{ id: 'p1', name: '秋', groups: [{ name: '国模一组', models: [{ id: 'k3', name: 'k3' }] }] }] },
+          },
+        },
+      }
+      const allText = textOf(internals.GatewayView({
+        api: { health: fixtureHealth, state: exFixtureAll, reload() {} },
+        health: fixtureHealth,
+        state: exFixtureAll,
+      })).replace(/\s+/g, ' ')
+      if (allText.includes('对外输出') && allText.includes('全部模型都对外展示') && allText.includes('保存并刷新清单')) {
+        ok('网关页有「对外输出」区块，默认显示全部')
+      } else fail('对外输出默认渲染', allText.slice(0, 240))
+      const exFixtureCustom = JSON.parse(JSON.stringify(exFixtureAll))
+      exFixtureCustom.state.gateway.expose = { mode: 'custom', rules: [{ type: 'site', providerId: 'p1' }, { type: 'key', keyId: 'gk1' }] }
+      const cusText = textOf(internals.GatewayView({
+        api: { health: fixtureHealth, state: exFixtureCustom, reload() {} },
+        health: fixtureHealth,
+        state: exFixtureCustom,
+      })).replace(/\s+/g, ' ')
+      if (cusText.includes('按 2 条规则取并集') && cusText.includes('秋') && cusText.includes('国模一组') && cusText.includes('按密钥')) {
+        ok('对外输出：自定义态展开 站点→分组→模型 + 按密钥，摘要 2 条规则')
+      } else fail('对外输出自定义渲染', cusText.slice(0, 300))
+
+      // 6) 接线：保存走 PUT expose，随后 POST refresh-models
+      const gwSrc = await readFile(join(root, 'src', 'parts', '30-gateway.js'), 'utf8')
+      if (gwSrc.includes("writeOp('PUT', '/api/gateway/expose'")) ok('对外输出保存走 PUT /api/gateway/expose')
+      else fail('对外输出保存接线', 'missing PUT expose')
+      if (gwSrc.includes("fetchJson('refresh-models'") && gwSrc.includes('刷新模型清单失败')) {
+        ok('保存成功后调用 refresh-models，失败给原因（不静默）')
+      } else fail('刷新清单接线', 'missing refresh-models or failure message')
+
+      // 7) host：白名单有 PUT expose；有 refresh-models 路由并注入 refreshModels
+      const { resolveWrite } = await import(pathToFileURL(join(root, 'lib', 'write-proxy.js')).href)
+      const rule = resolveWrite('PUT', '/api/gateway/expose')
+      if (rule && rule.name === '对外输出范围') ok('白名单放行 PUT /api/gateway/expose')
+      else fail('白名单 expose', JSON.stringify(rule))
+      const routesSrc = await readFile(join(root, 'lib', 'routes.js'), 'utf8')
+      const idxSrc = await readFile(join(root, 'lib', 'index.js'), 'utf8')
+      if (routesSrc.includes("sub === 'refresh-models' && method === 'POST'") && routesSrc.includes('refreshModels')) {
+        ok('host 新增 POST /api/manage-api/refresh-models（走 refreshModels）')
+      } else fail('refresh-models 路由', 'missing')
+      if (/refreshModels:\s*\(\)\s*=>/.test(idxSrc)) ok('index 把 refreshModels 传给 registerRoutes')
+      else fail('index 注入 refreshModels', 'missing')
+    } catch (err) {
+      fail('对外输出（四级规则/序列化/回显/渲染）', String(err && err.message ? err.message : err))
     }
 
     // ── 全局样式收口：内联字号/圆角/间距不再写死，颜色走令牌 ──

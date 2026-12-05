@@ -463,6 +463,562 @@
       )
     }
 
+    // ── Key 的「模型范围」：全部（智能择优）/ 自定义（模型×站点）──────────
+    //
+    // 形状与后端一致（core/model/inventory.js 的 normalizeGatewayModelAccess）：
+    //   all    → modelAccess 为 null，或 { enabled:false, mode:'all' }
+    //   picked → { enabled:true, mode:'picked', offers:[{ modelKey, providerId }] }
+    //
+    // 老形状 { enabled:true, models:[...] }（当前库里没有，防御性）只带 modelKey，
+    // 还原不出站点；这种情况按「部分无法还原」提示，绝不猜站点。
+
+    var GW_SCOPE_ALL = 'all'
+    var GW_SCOPE_PICKED = 'picked'
+    var GW_SCOPE_SEP = '\u0000'
+
+    /** 这把 Key 的范围模式：'all' 或 'picked'。 */
+    function gwScopeMode(modelAccess) {
+      if (!modelAccess || typeof modelAccess !== 'object') return GW_SCOPE_ALL
+      if (modelAccess.enabled !== true) return GW_SCOPE_ALL
+      var mode = String(modelAccess.mode || '').toLowerCase()
+      if (mode === 'picked') return GW_SCOPE_PICKED
+      if (Array.isArray(modelAccess.offers) || Array.isArray(modelAccess.models)) return GW_SCOPE_PICKED
+      return GW_SCOPE_ALL
+    }
+
+    /** 「模型×站点」的稳定键，用于勾选态的去重与比对。 */
+    function gwScopeOfferKey(modelKey, providerId) {
+      return String(modelKey || '') + GW_SCOPE_SEP + String(providerId || '')
+    }
+
+    /** 去重：同 (modelKey, providerId) 只留一条，保持原顺序。 */
+    function gwScopeDedupe(offers) {
+      var seen = {}
+      var out = []
+      ;(offers || []).forEach(function (item) {
+        if (!item || !item.modelKey || !item.providerId) return
+        var k = gwScopeOfferKey(item.modelKey, item.providerId)
+        if (seen[k]) return
+        seen[k] = true
+        out.push({ modelKey: String(item.modelKey), providerId: String(item.providerId) })
+      })
+      return out
+    }
+
+    /** 从 modelAccess 还原勾选的「模型×站点」。 */
+    function gwScopeOffers(modelAccess) {
+      if (!modelAccess || typeof modelAccess !== 'object') return []
+      if (Array.isArray(modelAccess.offers)) return gwScopeDedupe(modelAccess.offers)
+      if (Array.isArray(modelAccess.models)) {
+        // 老形状只有 modelKey：保留下来交给界面提示「无法还原站点」，
+        // 不能用 gwScopeDedupe（它会把没有 providerId 的条目丢掉）。
+        var seen = {}
+        var rows = []
+        modelAccess.models.forEach(function (m) {
+          var modelKey = typeof m === 'string' ? m : m && (m.modelKey || m.id)
+          var providerId = typeof m === 'object' && m ? String(m.providerId || '') : ''
+          if (!modelKey) return
+          var k = gwScopeOfferKey(modelKey, providerId)
+          if (seen[k]) return
+          seen[k] = true
+          rows.push({ modelKey: String(modelKey), providerId: providerId })
+        })
+        return rows
+      }
+      return []
+    }
+
+    /** 生成 PATCH 的 modelAccess 载荷。 */
+    function gwScopePayload(mode, offers) {
+      if (mode !== GW_SCOPE_PICKED) return { enabled: false, mode: 'all' }
+      return { enabled: true, mode: 'picked', offers: gwScopeDedupe(offers) }
+    }
+
+    /** 把 modelOptions（站点→分组→模型）摊平成勾选项，同站同模型的重复分组只留一条。 */
+    function gwScopeFlatten(options) {
+      var sites = options && Array.isArray(options.sites) ? options.sites : []
+      var seen = {}
+      var items = []
+      sites.forEach(function (site) {
+        var groups = Array.isArray(site.groups) ? site.groups : []
+        groups.forEach(function (group) {
+          var models = Array.isArray(group.models) ? group.models : []
+          models.forEach(function (model) {
+            var modelId = typeof model === 'string' ? model : model && model.id
+            if (!modelId || !site.id) return
+            var k = gwScopeOfferKey(modelId, site.id)
+            if (seen[k]) return
+            seen[k] = true
+            items.push({
+              key: k,
+              modelKey: String(modelId),
+              providerId: String(site.id),
+              siteName: site.name || site.id,
+              groupName: group.name || '默认',
+              modelName: (model && model.name) || String(modelId),
+            })
+          })
+        })
+      })
+      return items
+    }
+
+    /** 当前勾选在页面上怎么念：给一句人话。 */
+    function gwScopeSummary(mode, count) {
+      if (mode !== GW_SCOPE_PICKED) return '全部模型，走智能择优'
+      if (!count) return '还没勾任何模型（保存后这把 Key 将调不到任何模型）'
+      return '只放 ' + count + ' 条（模型 × 站点）'
+    }
+
+    /**
+     * 每把 Key 下面的「模型范围」区块。
+     *
+     * 勾选草稿放在这个组件自己的 state 里，组件按 key.id 做 React key 挂载、
+     * 15 秒轮询重渲染时不会卸载重建，所以「改了一半没保存」的勾选不会丢。
+     */
+    function GatewayKeyScope(props) {
+      var keyRecord = props.keyRecord || {}
+      var options = props.options || {}
+      var busy = Boolean(props.busy)
+      var onSave = props.onSave || function () {}
+
+      var initialMode = gwScopeMode(keyRecord.modelAccess)
+      var initialOffers = gwScopeOffers(keyRecord.modelAccess)
+      var initialMap = {}
+      initialOffers.forEach(function (o) {
+        if (o.providerId) initialMap[gwScopeOfferKey(o.modelKey, o.providerId)] = true
+      })
+
+      var openPair = React.useState(initialMode === GW_SCOPE_PICKED)
+      var open = openPair[0]
+      var setOpen = openPair[1]
+      var modePair = React.useState(initialMode)
+      var mode = modePair[0]
+      var setMode = modePair[1]
+      var draftPair = React.useState(initialMap)
+      var draft = draftPair[0]
+      var setDraft = draftPair[1]
+      // 老形状还原不出的条目（只有 modelKey 没站点）：提示一句，不猜站点
+      var legacyOrphan = initialOffers.some(function (o) { return !o.providerId })
+
+      var items = React.useMemo(function () { return gwScopeFlatten(options) }, [options])
+      var checkedCount = 0
+      items.forEach(function (item) { if (draft[item.key]) checkedCount += 1 })
+
+      function toggleItem(itemKey) {
+        setDraft(function (prev) {
+          var next = Object.assign({}, prev || {})
+          if (next[itemKey]) delete next[itemKey]
+          else next[itemKey] = true
+          return next
+        })
+      }
+
+      function selectAll(next) {
+        var map = {}
+        if (next) items.forEach(function (item) { map[item.key] = true })
+        setDraft(map)
+      }
+
+      function save(nextMode) {
+        if (busy) return
+        var picked = []
+        items.forEach(function (item) { if (draft[item.key]) picked.push({ modelKey: item.modelKey, providerId: item.providerId }) })
+        onSave(gwScopePayload(nextMode, picked), nextMode)
+      }
+
+      function switchMode(next) {
+        setMode(next)
+        if (next === GW_SCOPE_PICKED) setOpen(true)
+        // 切到「全部」不自动保存：让用户看到摘要变化后再点保存，避免误改在用的 Key
+      }
+
+      var head = h(
+        'div',
+        { className: 'gw-scope-head' },
+        h('span', { className: 'gw-scope-label' }, '模型范围'),
+        h(
+          'div',
+          { className: 'seg seg-mini' },
+          h('button', { type: 'button', className: mode === GW_SCOPE_ALL ? 'is-on' : '', disabled: busy, onClick: function () { switchMode(GW_SCOPE_ALL) } }, '全部'),
+          h('button', { type: 'button', className: mode === GW_SCOPE_PICKED ? 'is-on' : '', disabled: busy, onClick: function () { switchMode(GW_SCOPE_PICKED) } }, '自定义'),
+        ),
+        h('span', { className: 'gw-scope-summary hint' }, gwScopeSummary(mode, checkedCount)),
+        h('span', { className: 'grow' }),
+        mode === GW_SCOPE_PICKED
+          ? h(
+              'span',
+              { className: 'gw-scope-bulk' },
+              h('button', { type: 'button', className: 'ghost tiny', disabled: busy, onClick: function () { selectAll(true) } }, '全选'),
+              h('button', { type: 'button', className: 'ghost tiny', disabled: busy, onClick: function () { selectAll(false) } }, '清空'),
+            )
+          : null,
+        h('button', { type: 'button', className: 'primary tiny', disabled: busy, onClick: function () { save(mode) } }, busy ? '保存中…' : '保存范围'),
+      )
+
+      var body = null
+      if (mode === GW_SCOPE_PICKED && open) {
+        var siteBlocks = []
+        var sites = options && Array.isArray(options.sites) ? options.sites : []
+        sites.forEach(function (site) {
+          var groupBlocks = []
+          var groups = Array.isArray(site.groups) ? site.groups : []
+          groups.forEach(function (group, gi) {
+            var rows = []
+            var models = Array.isArray(group.models) ? group.models : []
+            models.forEach(function (model, mi) {
+              var modelId = typeof model === 'string' ? model : model && model.id
+              if (!modelId) return
+              var k = gwScopeOfferKey(modelId, site.id)
+              var checked = Boolean(draft[k])
+              rows.push(
+                h(
+                  'label',
+                  { key: k + ':' + mi, className: 'gw-scope-item' + (checked ? ' is-on' : ''), title: modelId + ' · ' + (site.name || site.id) },
+                  h('input', { type: 'checkbox', checked: checked, disabled: busy, onChange: function () { toggleItem(k) } }),
+                  h('span', { className: 'gw-scope-item-name mono' }, (model && model.name) || String(modelId)),
+                ),
+              )
+            })
+            if (!rows.length) return
+            groupBlocks.push(
+              h('div', { key: site.id + ':g' + gi, className: 'gw-scope-group' },
+                h('div', { className: 'gw-scope-group-name' }, group.name || '默认'),
+                h('div', { className: 'gw-scope-items' }, rows)),
+            )
+          })
+          if (!groupBlocks.length) return
+          siteBlocks.push(
+            h('div', { key: site.id, className: 'gw-scope-site' },
+              h('div', { className: 'gw-scope-site-name' }, site.name || site.id),
+              groupBlocks),
+          )
+        })
+        body = h(
+          'div',
+          { className: 'gw-scope-tree' },
+          legacyOrphan
+            ? h('p', { className: 'gw-scope-warn' }, '这把 Key 存的是旧格式（只有模型名、没有站点），无法在这里还原勾选；重新勾一次并保存即可换成新格式。')
+            : null,
+          siteBlocks.length ? siteBlocks : h('p', { className: 'hint' }, '网关没有可勾选的模型（站点还没同步模型，或全部被忽略）。'),
+          h('p', { className: 'hint gw-scope-note' }, '勾的是「模型 × 站点」。同一个模型在多个站各自一条；同一模型在同一把 Key 里勾了 2 条以上时，会自动留一条裸名在你勾的站里择优。'),
+        )
+      }
+
+      return h('div', { className: 'gw-key-scope' }, head, body)
+    }
+
+    // ── 「对外输出」：插件挂在 DS Bot 的 ManageAPI 提供商显示哪些模型 ──────────
+    //
+    // 全局一份（不是每把 Key 一份）。并集语义，四种规则：
+    //   { type:'site',  providerId }               整站
+    //   { type:'group', providerId, group }        整分组
+    //   { type:'model', modelKey }                 单模型（跨站全部变体）
+    //   { type:'key',   keyId }                    整把 Key（该 Key 自己 modelAccess 允许的那批）
+    //
+    // mode:'all' = 全输出（默认，与现状一致）。过滤本身在网关 /v1/models 上做，
+    // 面板只写这份配置并触发一次模型清单刷新。
+
+    var GW_EXPOSE_ALL = 'all'
+    var GW_EXPOSE_CUSTOM = 'custom'
+
+    function gwExposeMode(expose) {
+      if (!expose || typeof expose !== 'object') return GW_EXPOSE_ALL
+      return String(expose.mode || '').toLowerCase() === 'custom' ? GW_EXPOSE_CUSTOM : GW_EXPOSE_ALL
+    }
+
+    function gwExposeRawRules(expose) {
+      if (!expose || typeof expose !== 'object' || !Array.isArray(expose.rules)) return []
+      return expose.rules.filter(function (r) { return r && typeof r === 'object' && r.type })
+    }
+
+    /** 规则的稳定键（去重与比对用）。 */
+    function gwExposeRuleKey(rule) {
+      if (!rule) return ''
+      var t = String(rule.type || '')
+      if (t === 'site') return 'site:' + String(rule.providerId || '')
+      if (t === 'group') return 'group:' + String(rule.providerId || '') + '\u0000' + String(rule.group || '')
+      if (t === 'model') return 'model:' + String(rule.modelKey || '')
+      if (t === 'key') return 'key:' + String(rule.keyId || '')
+      return t + ':' + JSON.stringify(rule)
+    }
+
+    /** 去重 + 只保留合法字段（不把多余键写进配置）。 */
+    function gwExposeDedupe(rules) {
+      var seen = {}
+      var out = []
+      ;(rules || []).forEach(function (rule) {
+        if (!rule || typeof rule !== 'object') return
+        var norm = null
+        if (rule.type === 'site' && rule.providerId) norm = { type: 'site', providerId: String(rule.providerId) }
+        else if (rule.type === 'group' && rule.providerId && rule.group) norm = { type: 'group', providerId: String(rule.providerId), group: String(rule.group) }
+        else if (rule.type === 'model' && rule.modelKey) norm = { type: 'model', modelKey: String(rule.modelKey) }
+        else if (rule.type === 'key' && rule.keyId) norm = { type: 'key', keyId: String(rule.keyId) }
+        if (!norm) return
+        var k = gwExposeRuleKey(norm)
+        if (seen[k]) return
+        seen[k] = true
+        out.push(norm)
+      })
+      return out
+    }
+
+    /** 保存载荷：custom → 去重后的规则；其它 → {mode:'all', rules:[]}。 */
+    function gwExposePayload(mode, rules) {
+      if (mode !== GW_EXPOSE_CUSTOM) return { mode: 'all', rules: [] }
+      return { mode: 'custom', rules: gwExposeDedupe(rules) }
+    }
+
+    /** 从 expose 还原勾选态（四类各自的集合）。 */
+    function gwExposeSelection(expose) {
+      var sel = { sites: {}, groups: {}, models: {}, keys: {} }
+      gwExposeRawRules(expose).forEach(function (rule) {
+        if (rule.type === 'site' && rule.providerId) sel.sites[String(rule.providerId)] = true
+        else if (rule.type === 'group' && rule.providerId && rule.group) sel.groups[String(rule.providerId) + '\u0000' + String(rule.group)] = true
+        else if (rule.type === 'model' && rule.modelKey) sel.models[String(rule.modelKey)] = true
+        else if (rule.type === 'key' && rule.keyId) sel.keys[String(rule.keyId)] = true
+      })
+      return sel
+    }
+
+    /** 把勾选态汇总成规则数组（去重）。 */
+    function gwExposeRulesFrom(sel) {
+      var s = sel || {}
+      var rules = []
+      Object.keys(s.sites || {}).forEach(function (pid) { if (s.sites[pid]) rules.push({ type: 'site', providerId: pid }) })
+      Object.keys(s.groups || {}).forEach(function (k) {
+        if (!s.groups[k]) return
+        var parts = k.split('\u0000')
+        if (parts[0] && parts[1]) rules.push({ type: 'group', providerId: parts[0], group: parts[1] })
+      })
+      Object.keys(s.models || {}).forEach(function (m) { if (s.models[m]) rules.push({ type: 'model', modelKey: m }) })
+      Object.keys(s.keys || {}).forEach(function (kid) { if (s.keys[kid]) rules.push({ type: 'key', keyId: kid }) })
+      return gwExposeDedupe(rules)
+    }
+
+    /** 勾选数量（摘要用）。 */
+    function gwExposeCount(sel) {
+      var s = sel || {}
+      function n(map) { var c = 0; Object.keys(map || {}).forEach(function (k) { if (map[k]) c += 1 }); return c }
+      return n(s.sites) + n(s.groups) + n(s.models) + n(s.keys)
+    }
+
+    function gwExposeSummary(mode, count) {
+      if (mode !== GW_EXPOSE_CUSTOM) return '全部模型都对外展示（当前行为）'
+      if (!count) return '还没勾任何节点（保存后对外将不展示任何模型）'
+      return '按 ' + count + ' 条规则取并集对外展示'
+    }
+
+    /**
+     * 「对外输出」区块。
+     *
+     * 勾选草稿放在组件自己的 state 里；组件在 GatewayView 里位置固定、不随轮询卸载，
+     * 所以改到一半没保存的勾选不会丢。
+     */
+    function GatewayExposeCard(props) {
+      var gateway = props.gateway || {}
+      var options = gateway.modelOptions || { sites: [] }
+      var keys = Array.isArray(gateway.keys) ? gateway.keys : []
+      var expose = gateway.expose
+      var reload = props.reload || function () {}
+
+      var startMode = gwExposeMode(expose)
+      var startSel = gwExposeSelection(expose)
+      var startCount = gwExposeCount(startSel)
+
+      var modePair = React.useState(startMode)
+      var mode = modePair[0]
+      var setMode = modePair[1]
+      var selPair = React.useState(startSel)
+      var sel = selPair[0]
+      var setSel = selPair[1]
+      var openPair = React.useState(startMode === GW_EXPOSE_CUSTOM)
+      var open = openPair[0]
+      var setOpen = openPair[1]
+      var busyPair = React.useState(false)
+      var busy = busyPair[0]
+      var setBusy = busyPair[1]
+      var msgPair = React.useState(null)
+      var msg = msgPair[0]
+      var setMsg = msgPair[1]
+
+      var sites = React.useMemo(function () {
+        return options && Array.isArray(options.sites) ? options.sites : []
+      }, [options])
+      var count = gwExposeCount(sel)
+
+      function errText(err) {
+        return err && typeof err === 'object' && err.message ? err.message : String(err || '未知错误')
+      }
+
+      /** 切换一个节点：setName ∈ sites|groups|models|keys。 */
+      function toggle(setName, key) {
+        setSel(function (prev) {
+          var next = {
+            sites: Object.assign({}, prev.sites),
+            groups: Object.assign({}, prev.groups),
+            models: Object.assign({}, prev.models),
+            keys: Object.assign({}, prev.keys),
+          }
+          if (next[setName][key]) delete next[setName][key]
+          else next[setName][key] = true
+          return next
+        })
+      }
+
+      function clearAll() {
+        setSel({ sites: {}, groups: {}, models: {}, keys: {} })
+      }
+
+      function switchMode(next) {
+        setMode(next)
+        if (next === GW_EXPOSE_CUSTOM) setOpen(true)
+      }
+
+      function save(nextMode) {
+        if (busy) return
+        setBusy(true)
+        setMsg(null)
+        var payload = gwExposePayload(nextMode, gwExposeRulesFrom(sel))
+        writeOp('PUT', '/api/gateway/expose', payload).then(function (res) {
+          if (!res || !res.ok) {
+            setBusy(false)
+            setMsg({ kind: 'err', text: '保存范围失败：' + errText(res && res.error) })
+            return
+          }
+          // 保存成功 → 立刻让静态块的 models 按新范围重写；失败要把原因说清楚，不能静默
+          fetchJson('refresh-models', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({}),
+          }).then(function (r) {
+            setBusy(false)
+            var body = (r && r.body) || {}
+            if (r && r.ok && body.ok) {
+              var nudged = typeof nudgeModelCatalog === 'function' ? nudgeModelCatalog() : false
+              var detail = body.reason === 'unchanged'
+                ? '清单没有变化（' + (body.modelCount || 0) + ' 条）'
+                : '清单已重写为 ' + (body.modelCount || 0) + ' 条'
+              setMsg({ kind: 'ok', text: '已保存；' + detail + (nudged ? '，选择器已刷新。' : '；选择器没自动刷新就刷新一次页面。') })
+            } else {
+              var reason = body.error || body.reason || (r && r.error) || '未知原因'
+              setMsg({ kind: 'err', text: '范围已保存，但刷新模型清单失败：' + reason + '（可稍后点上方「刷新」或重启后重试）' })
+            }
+            reload()
+          })
+        })
+      }
+
+      var head = h(
+        'div',
+        { className: 'gw-scope-head' },
+        h('span', { className: 'gw-scope-label' }, '对外输出'),
+        h(
+          'div',
+          { className: 'seg seg-mini' },
+          h('button', { type: 'button', className: mode === GW_EXPOSE_ALL ? 'is-on' : '', disabled: busy, onClick: function () { switchMode(GW_EXPOSE_ALL) } }, '全部'),
+          h('button', { type: 'button', className: mode === GW_EXPOSE_CUSTOM ? 'is-on' : '', disabled: busy, onClick: function () { switchMode(GW_EXPOSE_CUSTOM) } }, '自定义'),
+        ),
+        h('span', { className: 'gw-scope-summary hint' }, gwExposeSummary(mode, count)),
+        h('span', { className: 'grow' }),
+        mode === GW_EXPOSE_CUSTOM
+          ? h('button', { type: 'button', className: 'ghost tiny', disabled: busy, onClick: clearAll }, '清空')
+          : null,
+        h('button', { type: 'button', className: 'primary tiny', disabled: busy, onClick: function () { save(mode) } }, busy ? '保存中…' : '保存并刷新清单'),
+      )
+
+      var body = null
+      if (mode === GW_EXPOSE_CUSTOM && open) {
+        var blocks = sites.map(function (site) {
+          var siteKey = String(site.id)
+          var groupBlocks = (Array.isArray(site.groups) ? site.groups : []).map(function (group, gi) {
+            var groupKey = siteKey + '\u0000' + String(group.name || '默认')
+            var modelItems = (Array.isArray(group.models) ? group.models : []).map(function (model, mi) {
+              var modelId = typeof model === 'string' ? model : model && model.id
+              if (!modelId) return null
+              var on = Boolean(sel.models[String(modelId)])
+              return h(
+                'label',
+                { key: modelId + ':' + mi, className: 'gw-expose-node is-model' + (on ? ' is-on' : ''), title: '模型 ' + modelId + '（跨站全部变体）' },
+                h('input', { type: 'checkbox', checked: on, disabled: busy, onChange: function () { toggle('models', String(modelId)) } }),
+                h('span', { className: 'gw-expose-node-name mono' }, (model && model.name) || String(modelId)),
+              )
+            }).filter(Boolean)
+            var groupOn = Boolean(sel.groups[groupKey])
+            return h(
+              'div',
+              { key: siteKey + ':g' + gi, className: 'gw-expose-group' },
+              h(
+                'label',
+                { className: 'gw-expose-node is-group' + (groupOn ? ' is-on' : ''), title: '整分组 ' + (site.name || site.id) + ' / ' + (group.name || '默认') },
+                h('input', { type: 'checkbox', checked: groupOn, disabled: busy, onChange: function () { toggle('groups', groupKey) } }),
+                h('span', { className: 'gw-expose-node-name' }, group.name || '默认'),
+              ),
+              modelItems.length ? h('div', { className: 'gw-scope-items' }, modelItems) : null,
+            )
+          })
+          var siteOn = Boolean(sel.sites[siteKey])
+          return h(
+            'div',
+            { key: siteKey, className: 'gw-scope-site' },
+            h(
+              'label',
+              { className: 'gw-expose-node is-site' + (siteOn ? ' is-on' : ''), title: '整站 ' + (site.name || site.id) },
+              h('input', { type: 'checkbox', checked: siteOn, disabled: busy, onChange: function () { toggle('sites', siteKey) } }),
+              h('span', { className: 'gw-expose-node-name' }, site.name || site.id),
+            ),
+            groupBlocks,
+          )
+        })
+
+        var keyList = keys.length
+          ? h(
+              'div',
+              { className: 'gw-expose-keys' },
+              h('div', { className: 'gw-expose-keys-title' }, '按密钥（选它 = 并入该 Key 自己允许的模型）'),
+              h('div', { className: 'gw-scope-items' }, keys.map(function (key) {
+                var on = Boolean(sel.keys[String(key.id)])
+                return h(
+                  'label',
+                  { key: key.id, className: 'gw-expose-node is-key' + (on ? ' is-on' : ''), title: key.name || key.id },
+                  h('input', { type: 'checkbox', checked: on, disabled: busy, onChange: function () { toggle('keys', String(key.id)) } }),
+                  h('span', { className: 'gw-expose-node-name' }, key.name || key.id),
+                  h('span', { className: 'ma-mono gw-expose-key-tail' }, key.tail ? '…' + key.tail : ''),
+                )
+              })),
+            )
+          : null
+
+        body = h(
+          'div',
+          { className: 'gw-scope-tree gw-expose-tree' },
+          blocks.length ? blocks : h('p', { className: 'hint' }, '网关没有可筛选的模型（站点还没同步模型，或全部被忽略）。'),
+          keyList,
+          h('p', { className: 'hint gw-scope-note' }, '四种规则取并集：整站 / 整分组 / 单模型 / 整把 Key 各勾各的，重复的自动合并。只影响插件这个提供商显示什么，不改网关的路由与计费。'),
+        )
+      }
+
+      return h(
+        'div',
+        { className: 'card gw-expose' },
+        h(
+          'div',
+          { className: 'card-head' },
+          h(
+            'div',
+            null,
+            h('h3', null, '对外输出'),
+            h('p', { className: 'desc' }, '控制插件在 DS Bot 里挂的 ManageAPI 提供商显示哪些模型。默认全部展示；保存后立即重写模型清单。'),
+          ),
+          h('div', { className: 'card-actions' }, h(Badge, null, mode === GW_EXPOSE_ALL ? '全部' : count + ' 条规则')),
+        ),
+        h('div', { className: 'gw-expose-body' }, head, body),
+        msg
+          ? h('p', { className: 'msg-line ' + (msg.kind === 'err' ? 'is-err' : 'is-ok'), role: msg.kind === 'err' ? 'alert' : 'status' }, msg.text)
+          : null,
+      )
+    }
+
     /**
      * 网关 Key：一行一把，新建/重命名/停用/轮换/删除。
      *
@@ -472,6 +1028,7 @@
     function GatewayKeysCard(props) {
       var gateway = props.gateway || {}
       var keys = Array.isArray(gateway.keys) ? gateway.keys : []
+      var modelOptions = gateway.modelOptions || { sites: [] }
       var reload = props.reload || function () {}
       var busyPair = React.useState('')
       var busy = busyPair[0]
@@ -581,6 +1138,18 @@
         })
       }
 
+      /** 保存某把 Key 的模型范围（PATCH /api/gateway/keys/:id）。 */
+      function saveScope(key, modelAccess, mode) {
+        if (busy) return
+        setBusy(key.id)
+        setMsg(null)
+        writeOp('PATCH', '/api/gateway/keys/' + encodeURIComponent(key.id), { modelAccess: modelAccess }).then(function (res) {
+          finish(res, mode === 'picked'
+            ? '「' + (key.name || key.id) + '」的模型范围已改为自定义（' + ((modelAccess.offers || []).length) + ' 条）'
+            : '「' + (key.name || key.id) + '」的模型范围已恢复为「全部」')
+        })
+      }
+
       function copyFresh() {
         if (!fresh || !fresh.key) return
         if (navigator && navigator.clipboard) navigator.clipboard.writeText(fresh.key)
@@ -593,6 +1162,9 @@
         return h(
           'div',
           { key: key.id, className: 'gw-key-row' + (key.enabled === false ? ' is-off' : '') },
+          h(
+            'div',
+            { className: 'gw-key-main' },
           isEditing
             ? h('input', {
                 className: 'gw-key-edit',
@@ -673,6 +1245,14 @@
               '删除',
             ),
           ),
+          ),
+          h(GatewayKeyScope, {
+            key: key.id + ':scope',
+            keyRecord: key,
+            options: modelOptions,
+            busy: busy === key.id,
+            onSave: function (modelAccess, mode) { saveScope(key, modelAccess, mode) },
+          }),
         )
       })
 
@@ -853,6 +1433,7 @@
         ),
         h(GatewayStatusBar, { gateway: gateway, baseUrl: baseUrl, reload: reload }),
         h(GatewayKeysCard, { gateway: gateway, reload: reload }),
+        h(GatewayExposeCard, { gateway: gateway, reload: reload }),
         h(
           'div',
           { className: 'card gw-ops' },
