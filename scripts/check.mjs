@@ -1520,7 +1520,7 @@ try {
           ...fixtureState.state,
           gateway: {
             enabled: true,
-            keys: [{ id: 'gk1', name: 'pi chat', tail: 'a12e', enabled: true, modelAccess: null, createdAt: '2026-10-28T07:11:44.345Z' }],
+            keys: [{ id: 'gk1', name: 'pi chat', tail: 'a12e', enabled: true, modelAccess: { enabled: true, mode: 'picked', offers: [{ modelKey: 'k3', providerId: 'p1' }] }, createdAt: '2026-10-28T07:11:44.345Z' }],
             expose: { mode: 'all', rules: [] },
             modelOptions: { sites: [{ id: 'p1', name: '秋', groups: [{ name: '国模一组', models: [{ id: 'k3', name: 'k3' }] }] }] },
           },
@@ -1549,7 +1549,7 @@ try {
       const gwSrc = await readFile(join(root, 'src', 'parts', '30-gateway.js'), 'utf8')
       if (gwSrc.includes("writeOp('PUT', '/api/gateway/expose'")) ok('对外输出保存走 PUT /api/gateway/expose')
       else fail('对外输出保存接线', 'missing PUT expose')
-      if (gwSrc.includes("fetchJson('refresh-models'") && gwSrc.includes('刷新模型清单失败')) {
+      if (gwSrc.includes("fetchJson('refresh-models'") && gwSrc.includes('列表刷新失败')) {
         ok('保存成功后调用 refresh-models，失败给原因（不静默）')
       } else fail('刷新清单接线', 'missing refresh-models or failure message')
 
@@ -1567,6 +1567,119 @@ try {
       else fail('index 注入 refreshModels', 'missing')
     } catch (err) {
       fail('对外输出（四级规则/序列化/回显/渲染）', String(err && err.message ? err.message : err))
+    }
+
+    // ── 对外输出：语义修正（0 规则禁存 / 全出 Key 标注 / 死规则过滤 / 影响面 / 刷新失败文案）──
+    try {
+      const sanitize = internals.gwExposeSanitize
+      const impact = internals.gwExposeImpact
+      const keyAll = internals.gwKeyScopeIsAll
+      if (!sanitize || !impact || !keyAll) throw new Error('sanitize/impact/keyAll 未导出')
+
+      const opt = { sites: [{ id: 'p1', name: '秋', groups: [{ name: 'g1', models: [{ id: 'k3' }, { id: 'm1' }] }, { name: 'gGone', models: [] }] }] }
+      const kk = [
+        { id: 'gk_all', name: '全出', modelAccess: null },
+        { id: 'gk_pick', name: '拣选', modelAccess: { enabled: true, mode: 'picked', offers: [{ modelKey: 'k3', providerId: 'p1' }] } },
+      ]
+      // 1) 死规则过滤 + 全出 Key 过滤
+      const G1 = 'p1' + '\u0000' + 'g1'
+      const GGONE = 'p1' + '\u0000' + 'gGone'
+      const rawSel = { sites: { p1: true, p_gone: true }, groups: {}, models: { k3: true, mGone: true }, keys: { gk_all: true, gk_pick: true, gk_deleted: true } }
+      rawSel.groups[G1] = true
+      const san = sanitize(rawSel, opt, kk)
+      const selOk = san.sel.sites.p1 && !san.sel.sites.p_gone && san.sel.groups[G1] && !san.sel.groups[GGONE] &&
+        san.sel.models.k3 && !san.sel.models.mGone && san.sel.keys.gk_pick && !san.sel.keys.gk_all && !san.sel.keys.gk_deleted
+      if (selOk && san.droppedStale === 3 && san.droppedKeyAll === 1) {
+        ok('对外输出：回显/保存过滤掉已删站/组/模型/Key 与「全出 Key」，并分别计数', JSON.stringify({ stale: san.droppedStale, keyAll: san.droppedKeyAll }))
+      } else fail('死规则/全出Key过滤', JSON.stringify({ sel: san.sel, stale: san.droppedStale, keyAll: san.droppedKeyAll }))
+      if (keyAll({ modelAccess: null }) && keyAll({}) && !keyAll({ modelAccess: { enabled: true, mode: 'picked', offers: [] } })) {
+        ok('gwKeyScopeIsAll：modelAccess 为空/未启用 = 全出，已限定 = 非全出')
+      } else fail('gwKeyScopeIsAll 判定', 'wrong')
+
+      // 2) 影响面粗算：整站 / 单模型跨站
+      const opt2 = { sites: [
+        { id: 'p1', name: '秋', groups: [{ name: 'g1', models: [{ id: 'k3' }, { id: 'm1' }] }] },
+        { id: 'p2', name: 'rapid', groups: [{ name: 'g2', models: [{ id: 'k3' }] }] },
+      ] }
+      const bySite = impact({ sites: { p1: true }, groups: {}, models: {}, keys: {} }, opt2, [])
+      const byModel = impact({ sites: {}, groups: {}, models: { k3: true }, keys: {} }, opt2, [])
+      if (bySite.models === 2 && bySite.offers === 2 && byModel.models === 1 && byModel.offers === 2) {
+        ok('对外输出影响面：整站算该站全部供给、单模型跨站各算一条', JSON.stringify({ bySite, byModel }))
+      } else fail('影响面粗算', JSON.stringify({ bySite, byModel }))
+
+      // 3) 摘要文案：0 规则不再说「不展示任何模型」；有规则报 ≈N 个模型 + 失效规则
+      const sum0 = internals.gwExposeSummary('custom', 0, { models: 0, offers: 0 }, {})
+      const sumN = internals.gwExposeSummary('custom', 2, { models: 3, offers: 5 }, { droppedStale: 2, droppedKeyAll: 1 })
+      if (sum0.includes('请至少勾一项') && !sum0.includes('不展示任何模型') && sum0.includes('空规则不会等于')) {
+        ok('摘要：0 条规则显示「请至少勾一项 / 切回全部」，不再声称不展示任何模型')
+      } else fail('0 规则摘要', sum0)
+      if (sumN.includes('≈3 个模型（5 条供给）') && sumN.includes('另有 3 条已失效规则（已自动忽略）')) {
+        ok('摘要：有规则时报影响面 ≈N 个模型 + 已失效规则数', sumN)
+      } else fail('有规则摘要', sumN)
+
+      // 4) 渲染：0 规则时保存按钮 disabled；全出 Key 的勾选框 disabled 且有标注
+      const mkEx = (expose) => ({
+        ...fixtureState,
+        state: { ...fixtureState.state, gateway: {
+          enabled: true,
+          keys: [
+            { id: 'gk_all', name: '全出Key', tail: 'aaaa', enabled: true, modelAccess: null, createdAt: '2026-10-28T07:11:44.345Z' },
+            { id: 'gk_pick', name: '拣选Key', tail: 'bbbb', enabled: true, modelAccess: { enabled: true, mode: 'picked', offers: [{ modelKey: 'k3', providerId: 'p1' }] }, createdAt: '2026-11-01T00:00:00.000Z' },
+          ],
+          expose,
+          modelOptions: { sites: [{ id: 'p1', name: '秋', groups: [{ name: 'g1', models: [{ id: 'k3', name: 'k3' }] }] }] },
+        } },
+      })
+      function buttonsOf(tree) {
+        const out = []
+        const walk = (n) => {
+          if (!n || typeof n !== 'object') return
+          if (Array.isArray(n)) { n.forEach(walk); return }
+          if (typeof n.type === 'function') { walk(n.type(n.props)); return }
+          if (n.type === 'button') out.push(n.props)
+          if (n.props && n.props.children !== undefined) walk(n.props.children)
+        }
+        walk(tree)
+        return out
+      }
+      const tree0 = internals.GatewayView({ api: { health: fixtureHealth, state: mkEx({ mode: 'custom', rules: [] }), reload() {} }, health: fixtureHealth, state: mkEx({ mode: 'custom', rules: [] }) })
+      const saveBtn0 = buttonsOf(tree0).find((b) => JSON.stringify(b.children || '').includes('保存并刷新清单'))
+      const text0 = textOf(tree0).replace(/\s+/g, ' ')
+      if (saveBtn0 && saveBtn0.disabled === true && text0.includes('请至少勾一项')) {
+        ok('渲染：自定义 0 条规则时「保存并刷新清单」被禁用并给出提示')
+      } else fail('0 规则禁存渲染', JSON.stringify({ disabled: saveBtn0 && saveBtn0.disabled }))
+
+      const exStale = { mode: 'custom', rules: [{ type: 'site', providerId: 'p1' }, { type: 'key', keyId: 'gk_gone' }] }
+      const treeS = internals.GatewayView({ api: { health: fixtureHealth, state: mkEx(exStale), reload() {} }, health: fixtureHealth, state: mkEx(exStale) })
+      const textS = textOf(treeS).replace(/\s+/g, ' ')
+      if (textS.includes('另有 1 条已失效规则（已自动忽略）')) ok('渲染：已删 Key 的规则被忽略并在摘要里报「已失效规则」')
+      else fail('死规则摘要渲染', textS.slice(0, 220))
+      if (textS.includes('未限定模型 → 勾它等于全部外放')) ok('渲染：未限定模型的 Key 明确标注「勾它等于全部外放」')
+      else fail('全出 Key 标注', textS.slice(0, 220))
+      const allKeyBox = (() => {
+        let found = null
+        const walk = (n) => {
+          if (!n || typeof n !== 'object') return
+          if (Array.isArray(n)) { n.forEach(walk); return }
+          if (typeof n.type === 'function') { walk(n.type(n.props)); return }
+          const cls = (n.props && n.props.className) || ''
+          if (typeof cls === 'string' && cls.includes('gw-expose-node') && cls.includes('is-disabled') && found === null) found = n
+          if (n.props && n.props.children !== undefined) walk(n.props.children)
+        }
+        walk(treeS)
+        return found
+      })()
+      if (allKeyBox) ok('渲染：未限定模型的 Key 勾选项为 disabled 样式（不可勾）')
+      else fail('全出 Key 勾选框禁用', 'not found')
+
+      // 5) 源码：空规则守卫 + 「范围已生效」文案
+      const gwSrc2 = await readFile(join(root, 'src', 'parts', '30-gateway.js'), 'utf8')
+      if (gwSrc2.includes("nextMode === GW_EXPOSE_CUSTOM && gwExposeCount(cleanSel) === 0")) ok('源码：保存前对「自定义 0 规则」有硬拦截（不只是按钮禁用）')
+      else fail('空规则硬拦截', 'missing guard')
+      if (gwSrc2.includes('范围已生效，只是列表刷新失败')) ok('源码：刷新失败文案说明「范围已生效」')
+      else fail('刷新失败文案', 'missing 范围已生效')
+    } catch (err) {
+      fail('对外输出语义修正', String(err && err.message ? err.message : err))
     }
 
     // ── 全局样式收口：内联字号/圆角/间距不再写死，颜色走令牌 ──

@@ -803,10 +803,120 @@
       return n(s.sites) + n(s.groups) + n(s.models) + n(s.keys)
     }
 
-    function gwExposeSummary(mode, count) {
+    /** 一把 Key 是否「未限定模型」（modelAccess 为空或未启用）→ 勾它等于全部外放。 */
+    function gwKeyScopeIsAll(key) {
+      var access = key && key.modelAccess
+      return !access || access.enabled !== true
+    }
+
+    /** 当前可选的合法节点集合（用于过滤已删除的规则）。 */
+    function gwExposeValidity(options, keys) {
+      var siteIds = {}
+      var groupKeys = {}
+      var modelKeys = {}
+      ;(options && Array.isArray(options.sites) ? options.sites : []).forEach(function (site) {
+        if (!site || !site.id) return
+        siteIds[String(site.id)] = true
+        ;(Array.isArray(site.groups) ? site.groups : []).forEach(function (group) {
+          groupKeys[String(site.id) + '\u0000' + String((group && group.name) || '默认')] = true
+          ;(Array.isArray(group && group.models) ? group.models : []).forEach(function (model) {
+            var id = typeof model === 'string' ? model : model && model.id
+            if (id) modelKeys[String(id)] = true
+          })
+        })
+      })
+      var keyById = {}
+      ;(Array.isArray(keys) ? keys : []).forEach(function (k) { if (k && k.id) keyById[String(k.id)] = k })
+      return { siteIds: siteIds, groupKeys: groupKeys, modelKeys: modelKeys, keyById: keyById }
+    }
+
+    /**
+     * 过滤勾选态里已不存在的节点，以及「未限定模型的 Key」。
+     *
+     * 为什么要丢「未限定模型的 Key」：网关语义里那种 Key 等于「全部」，勾它等于全出，
+     * 在「收窄对外输出」的语境下只会把范围放大到全部，是个陷阱，所以不把它当有效规则。
+     *
+     * @returns {{sel:object, droppedStale:number, droppedKeyAll:number}}
+     */
+    function gwExposeSanitize(sel, options, keys) {
+      var v = gwExposeValidity(options, keys)
+      var s = sel || {}
+      var out = { sites: {}, groups: {}, models: {}, keys: {} }
+      var droppedStale = 0
+      var droppedKeyAll = 0
+      Object.keys(s.sites || {}).forEach(function (pid) {
+        if (!s.sites[pid]) return
+        if (v.siteIds[pid]) out.sites[pid] = true
+        else droppedStale += 1
+      })
+      Object.keys(s.groups || {}).forEach(function (k) {
+        if (!s.groups[k]) return
+        if (v.groupKeys[k]) out.groups[k] = true
+        else droppedStale += 1
+      })
+      Object.keys(s.models || {}).forEach(function (m) {
+        if (!s.models[m]) return
+        if (v.modelKeys[m]) out.models[m] = true
+        else droppedStale += 1
+      })
+      Object.keys(s.keys || {}).forEach(function (kid) {
+        if (!s.keys[kid]) return
+        var key = v.keyById[kid]
+        if (!key) { droppedStale += 1; return }
+        if (gwKeyScopeIsAll(key)) { droppedKeyAll += 1; return }
+        out.keys[kid] = true
+      })
+      return { sel: out, droppedStale: droppedStale, droppedKeyAll: droppedKeyAll }
+    }
+
+    /** 粗算并集命中的供给/模型数（基于 modelOptions，本就是「未忽略」口径）。 */
+    function gwExposeImpact(sel, options, keys) {
+      var s = sel || {}
+      var offers = []
+      ;(options && Array.isArray(options.sites) ? options.sites : []).forEach(function (site) {
+        if (!site || !site.id) return
+        ;(Array.isArray(site.groups) ? site.groups : []).forEach(function (group) {
+          ;(Array.isArray(group && group.models) ? group.models : []).forEach(function (model) {
+            var id = typeof model === 'string' ? model : model && model.id
+            if (id) offers.push({ providerId: String(site.id), group: String((group && group.name) || '默认'), modelKey: String(id) })
+          })
+        })
+      })
+      var keyById = {}
+      ;(Array.isArray(keys) ? keys : []).forEach(function (k) { if (k && k.id) keyById[String(k.id)] = k })
+      var keyModels = {}
+      Object.keys(s.keys || {}).forEach(function (kid) {
+        if (!s.keys[kid]) return
+        var key = keyById[kid]
+        if (!key || gwKeyScopeIsAll(key)) return
+        var access = key.modelAccess
+        var list = Array.isArray(access && access.offers) ? access.offers : (Array.isArray(access && access.models) ? access.models : [])
+        list.forEach(function (item) {
+          var mk = typeof item === 'string' ? item : item && (item.modelKey || item.id)
+          if (mk) keyModels[String(mk)] = true
+        })
+      })
+      var hitOffers = 0
+      var hitModels = {}
+      offers.forEach(function (o) {
+        var hit = Boolean(s.sites[o.providerId]) ||
+          Boolean(s.groups[o.providerId + '\u0000' + o.group]) ||
+          Boolean(s.models[o.modelKey]) ||
+          Boolean(keyModels[o.modelKey])
+        if (hit) { hitOffers += 1; hitModels[o.modelKey] = true }
+      })
+      return { offers: hitOffers, models: Object.keys(hitModels).length }
+    }
+
+    function gwExposeSummary(mode, count, impact, dropped) {
       if (mode !== GW_EXPOSE_CUSTOM) return '全部模型都对外展示（当前行为）'
-      if (!count) return '还没勾任何节点（保存后对外将不展示任何模型）'
-      return '按 ' + count + ' 条规则取并集对外展示'
+      if (!count) return '还没有勾选任何项：请至少勾一项，或切回「全部」（空规则不会等于「一个都不给」）'
+      var text = '按 ' + count + ' 条规则取并集'
+      if (impact && (impact.models || impact.offers)) text += ' · ≈' + impact.models + ' 个模型（' + impact.offers + ' 条供给）'
+      var d = dropped || {}
+      var dead = (d.droppedStale || 0) + (d.droppedKeyAll || 0)
+      if (dead > 0) text += ' · 另有 ' + dead + ' 条已失效规则（已自动忽略）'
+      return text
     }
 
     /**
@@ -823,8 +933,10 @@
       var reload = props.reload || function () {}
 
       var startMode = gwExposeMode(expose)
-      var startSel = gwExposeSelection(expose)
-      var startCount = gwExposeCount(startSel)
+      // 回显时先过滤掉已删除的节点 / 未限定模型的 Key，避免把死规则带进草稿
+      var startSanitized = gwExposeSanitize(gwExposeSelection(expose), options, keys)
+      var startSel = startSanitized.sel
+      var droppedInfo = { droppedStale: startSanitized.droppedStale, droppedKeyAll: startSanitized.droppedKeyAll }
 
       var modePair = React.useState(startMode)
       var mode = modePair[0]
@@ -846,6 +958,7 @@
         return options && Array.isArray(options.sites) ? options.sites : []
       }, [options])
       var count = gwExposeCount(sel)
+      var impact = gwExposeImpact(sel, options, keys)
 
       function errText(err) {
         return err && typeof err === 'object' && err.message ? err.message : String(err || '未知错误')
@@ -877,9 +990,15 @@
 
       function save(nextMode) {
         if (busy) return
+        // 自定义但一条规则都没有：网关会把它当「全部」，与「收窄」相反，直接拦住
+        var cleanSel = gwExposeSanitize(sel, options, keys).sel
+        if (nextMode === GW_EXPOSE_CUSTOM && gwExposeCount(cleanSel) === 0) {
+          setMsg({ kind: 'err', text: '还没有勾选任何项：请至少勾一项，或切回「全部」（空规则不会等于「一个都不给」）。' })
+          return
+        }
         setBusy(true)
         setMsg(null)
-        var payload = gwExposePayload(nextMode, gwExposeRulesFrom(sel))
+        var payload = gwExposePayload(nextMode, gwExposeRulesFrom(cleanSel))
         writeOp('PUT', '/api/gateway/expose', payload).then(function (res) {
           if (!res || !res.ok) {
             setBusy(false)
@@ -902,7 +1021,7 @@
               setMsg({ kind: 'ok', text: '已保存；' + detail + (nudged ? '，选择器已刷新。' : '；选择器没自动刷新就刷新一次页面。') })
             } else {
               var reason = body.error || body.reason || (r && r.error) || '未知原因'
-              setMsg({ kind: 'err', text: '范围已保存，但刷新模型清单失败：' + reason + '（可稍后点上方「刷新」或重启后重试）' })
+              setMsg({ kind: 'err', text: '范围已生效，只是列表刷新失败：' + reason + '（可稍后点上方「刷新」或重启后重试）' })
             }
             reload()
           })
@@ -919,12 +1038,18 @@
           h('button', { type: 'button', className: mode === GW_EXPOSE_ALL ? 'is-on' : '', disabled: busy, onClick: function () { switchMode(GW_EXPOSE_ALL) } }, '全部'),
           h('button', { type: 'button', className: mode === GW_EXPOSE_CUSTOM ? 'is-on' : '', disabled: busy, onClick: function () { switchMode(GW_EXPOSE_CUSTOM) } }, '自定义'),
         ),
-        h('span', { className: 'gw-scope-summary hint' }, gwExposeSummary(mode, count)),
+        h('span', { className: 'gw-scope-summary hint' }, gwExposeSummary(mode, count, impact, droppedInfo)),
         h('span', { className: 'grow' }),
         mode === GW_EXPOSE_CUSTOM
           ? h('button', { type: 'button', className: 'ghost tiny', disabled: busy, onClick: clearAll }, '清空')
           : null,
-        h('button', { type: 'button', className: 'primary tiny', disabled: busy, onClick: function () { save(mode) } }, busy ? '保存中…' : '保存并刷新清单'),
+        h('button', {
+          type: 'button',
+          className: 'primary tiny',
+          disabled: busy || (mode === GW_EXPOSE_CUSTOM && count === 0),
+          title: mode === GW_EXPOSE_CUSTOM && count === 0 ? '还没有勾选任何项：请至少勾一项，或切回「全部」' : '保存范围并重写模型清单',
+          onClick: function () { save(mode) },
+        }, busy ? '保存中…' : '保存并刷新清单'),
       )
 
       var body = null
@@ -971,21 +1096,35 @@
           )
         })
 
+        var keyRows = keys.map(function (key) {
+          var all = gwKeyScopeIsAll(key)
+          var on = Boolean(sel.keys[String(key.id)])
+          return h(
+            'label',
+            {
+              key: key.id,
+              className: 'gw-expose-node is-key' + (on ? ' is-on' : '') + (all ? ' is-disabled' : ''),
+              title: all
+                ? '这把 Key 未限定模型（等于全部）→ 勾它等于全部外放，收窄语境下不给勾'
+                : '勾它 = 并入该 Key 自己允许的模型',
+            },
+            h('input', {
+              type: 'checkbox',
+              checked: on,
+              disabled: busy || all,
+              onChange: function () { if (!all) toggle('keys', String(key.id)) },
+            }),
+            h('span', { className: 'gw-expose-node-name' }, key.name || key.id),
+            h('span', { className: 'ma-mono gw-expose-key-tail' }, key.tail ? '…' + key.tail : ''),
+            all ? h('span', { className: 'gw-expose-key-note' }, '未限定模型 → 勾它等于全部外放') : null,
+          )
+        })
         var keyList = keys.length
           ? h(
               'div',
               { className: 'gw-expose-keys' },
-              h('div', { className: 'gw-expose-keys-title' }, '按密钥（选它 = 并入该 Key 自己允许的模型）'),
-              h('div', { className: 'gw-scope-items' }, keys.map(function (key) {
-                var on = Boolean(sel.keys[String(key.id)])
-                return h(
-                  'label',
-                  { key: key.id, className: 'gw-expose-node is-key' + (on ? ' is-on' : ''), title: key.name || key.id },
-                  h('input', { type: 'checkbox', checked: on, disabled: busy, onChange: function () { toggle('keys', String(key.id)) } }),
-                  h('span', { className: 'gw-expose-node-name' }, key.name || key.id),
-                  h('span', { className: 'ma-mono gw-expose-key-tail' }, key.tail ? '…' + key.tail : ''),
-                )
-              })),
+              h('div', { className: 'gw-expose-keys-title' }, '按密钥（只列已限定模型的 Key；勾它 = 并入该 Key 允许的模型）'),
+              h('div', { className: 'gw-scope-items' }, keyRows),
             )
           : null
 
