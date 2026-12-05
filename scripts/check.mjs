@@ -574,6 +574,26 @@ try {
     },
     { name: '新站' },
   )
+  const gwCreate = summarizeWrite(
+    { gateway: { enabled: true, keys: [{ id: 'gk1', name: 'a', key: 'sk-mapi-111' }, { id: 'gk2', name: 'b', key: 'sk-mapi-222' }] } },
+    { name: 'b' },
+    '/api/gateway/keys',
+  )
+  const gwRotate = summarizeWrite(
+    { gateway: { enabled: true, keys: [{ id: 'gk1', name: 'a', key: 'sk-mapi-999' }] } },
+    {},
+    '/api/gateway/keys/gk1/rotate',
+  )
+  const gwRename = summarizeWrite(
+    { gateway: { enabled: true, keys: [{ id: 'gk1', name: 'a', key: 'sk-mapi-999' }] } },
+    { name: 'x' },
+    '/api/gateway/keys/gk1',
+  )
+  if (gwCreate.gatewayKey && gwCreate.gatewayKey.key === 'sk-mapi-222' && gwRotate.gatewayKey.key === 'sk-mapi-999' && gwRename.gatewayKey === undefined) {
+    ok('写响应：新建/轮换回传那一次明文，重命名不带 Key')
+  } else {
+    fail('写响应一次性明文', JSON.stringify({ create: gwCreate.gatewayKey, rotate: gwRotate.gatewayKey, rename: gwRename.gatewayKey }))
+  }
   if (slim.sync && slim.providers === 1 && slim.provider && slim.provider.id === 'p-1' && slim.settings === undefined) {
     ok('写响应只剩小字段（不带 state / settings）', JSON.stringify(slim).slice(0, 90))
   } else {
@@ -590,9 +610,9 @@ try {
     gateway: { enabled: true, keys: [{ id: 'g1', name: 'dsh', key: 'sk-mapi-abcdef1234', enabled: true }] },
     providers: [{ id: 'p1', name: '秋', adminToken: { iv: 'x', tag: 'y', data: 'z' }, adminTokenTail: '1234' }],
   })
-  const keyGone = out.gateway.keys[0].key === undefined && out.gateway.keys[0].name === 'dsh' && out.gateway.enabled === true
+  const keyGone = out.gateway.keys[0].key === undefined && out.gateway.keys[0].name === 'dsh' && out.gateway.enabled === true && out.gateway.keys[0].tail === '1234'
   const tokenGone = out.providers[0].adminToken === undefined && out.providers[0].adminTokenTail === '1234'
-  if (keyGone && tokenGone) ok('state 脱敏：网关 Key 与 adminToken 被剔除，展示字段保留')
+  if (keyGone && tokenGone) ok('state 脱敏：网关 Key 明文被剔除、只留尾号 1234，adminToken 剔除，展示字段保留')
   else fail('state 脱敏', JSON.stringify(out))
 } catch (err) {
   fail('state 脱敏', String(err && err.stack ? err.stack : err).slice(0, 800))
@@ -1022,19 +1042,372 @@ try {
       fail('忽略模型弹窗渲染', String(err && err.message ? err.message : err))
     }
 
-    // ── 接入页不再展示 Key（用户要求：DSH 里 API Key 展示已无必要）──────
+    // ── 接入页的网关状态行 + Key 管理（2026-12-05：恢复 Key 管理，列表只给尾号）──────
     try {
-      const gw = textOf(internals.GatewayView({
-        api: { health: fixtureHealth, state: fixtureState, busy: false, reload() {}, restart() {} },
+      const gwKeyFixture = {
+        ...fixtureState,
+        state: {
+          ...fixtureState.state,
+          gateway: {
+            enabled: true,
+            keys: [
+              { id: 'gk1', name: 'pi chat', tail: 'a12e', enabled: true, monthlyTokenLimit: null, note: '', createdAt: '2026-10-28T07:11:44.345Z' },
+              { id: 'gk2', name: '备用', tail: 'b9c1', enabled: false, monthlyTokenLimit: 5000000, note: '', createdAt: '2026-11-02T03:00:00.000Z' },
+            ],
+          },
+        },
+      }
+      const gwText = (st) => textOf(internals.GatewayView({
+        api: { health: fixtureHealth, state: st, busy: false, reload() {}, restart() {} },
+        health: fixtureHealth,
+        state: st,
+      }))
+      const gw = gwText(gwKeyFixture)
+      const flat = gw.replace(/\s+/g, ' ')
+      if (flat.includes('已启用') && flat.includes('2 把 Key') && flat.includes('监听')) ok('接入页顶部有网关状态行（启用/停用 + 监听 + Key 数）')
+      else fail('接入页网关状态行', gw.slice(0, 180))
+      if (gw.includes('sk-mapi-••••a12e') && !/sk-mapi-[0-9a-f]{8}/.test(gw)) ok('Key 列表只显示尾号，不出现完整明文')
+      else fail('Key 列表只显示尾号', gw.slice(0, 220))
+      const keyOps = ['新建 Key', '重命名', '停用', '轮换', '删除'].filter((s) => gw.includes(s))
+      if (keyOps.length === 5) ok('Key 管理入口齐：新建 / 重命名 / 停用 / 轮换 / 删除')
+      else fail('Key 管理入口', keyOps.join(','))
+      const off = gwText({ ...gwKeyFixture, state: { ...gwKeyFixture.state, gateway: { enabled: false, keys: [] } } })
+      if (off.replace(/\s+/g, ' ').includes('已停用') && off.includes('打开网关')) ok('网关停用时状态行给「打开网关」')
+      else fail('网关停用态', off.slice(0, 160))
+      const gwSrc = await readFile(join(root, 'src', 'parts', '30-gateway.js'), 'utf8')
+      if (/window\.confirm\([\s\S]{0,120}旧 Key 立刻失效/.test(gwSrc) && /window\.confirm\([\s\S]{0,120}无法恢复/.test(gwSrc)) {
+        ok('轮换与删除都有二次确认（写明旧 Key 立刻失效 / 无法恢复）')
+      } else fail('轮换/删除二次确认', '缺少确认文案')
+      if (gwSrc.includes('gw-key-once') && gwSrc.includes('summary.gatewayKey')) ok('明文只在新建/轮换后显示一次（gw-key-once + summary.gatewayKey）')
+      else fail('明文一次性展示', '缺少 gw-key-once 或 summary.gatewayKey')
+    } catch (err) {
+      fail('接入页网关状态行 / Key 管理', String(err && err.message ? err.message : err))
+    }
+
+    // ── 比价页：一行一模型 + 基准价口径角标 + 官方折扣 + 改价回滚（2026-12-05 改版）──
+    try {
+      const src = await readFile(join(root, 'lib', 'client.js'), 'utf8')
+      const priceFixture = {
+        ...fixtureState,
+        state: {
+          ...fixtureState.state,
+          benchmarks: { 'deepseek-v4.1-flash': { display: 'DSF', in: 1, out: 1, offPeakIn: 0.5, offPeakOut: 0.5, currency: 'RUSD' } },
+          ranked: fixtureState.state.ranked.map((g) => (g.modelKey !== 'deepseek-v4.1-flash' ? g : {
+            ...g,
+            official: { in: 1, out: 1, currency: 'RUSD', blendedCnyPerMtok: 1 },
+            rows: g.rows.map((r) => (r.offerId !== 'o1' ? r : { ...r, inCnyPerMtok: 0.07, outCnyPerMtok: 0.07, baseBasis: { kind: 'peak', official: { in: 1, out: 1 } } })),
+          })),
+        },
+      }
+      const prices = textOf(internals.PricesView({
+        api: { health: fixtureHealth, state: priceFixture, reload() {} },
+        health: fixtureHealth,
+        state: priceFixture,
+      }))
+      const flatP = prices.replace(/\s+/g, ' ')
+      if (flatP.includes('deepseek-v4.1-flash') && flatP.includes('价差 63%') && flatP.includes('秋')) ok('比价页默认一行一模型（模型 + 最便宜站 + 价差）')
+      else fail('比价页一行一模型', flatP.slice(0, 200))
+      if (flatP.includes('7.0%')) ok('比价页有官方折扣（本站标价 ÷ 原厂同口径输入价 = 7.0%）')
+      else fail('比价页官方折扣', flatP.slice(0, 240))
+      if (flatP.includes('峰') && src.includes("className: 'base-chip '")) ok('比价页有基准价口径角标（峰 / 谷 / 自定）')
+      else fail('基准价口径角标', flatP.slice(0, 200))
+      if (src.includes("className: 'simple-row' + (collapsed ? '' : ' open')") && src.includes('pricingOfferRow')) ok('比价页收起态只有一行，展开才铺各站报价')
+      else fail('比价页收起/展开', 'missing pricingModelHead/pricingOfferRow')
+      if (src.includes('ctx.bump') && /r' \+ rev/.test(src)) ok('比价页改价失败会回滚输入框（rev 重挂）')
+      else fail('比价页失败回滚', 'missing rev/bump')
+    } catch (err) {
+      fail('比价页改版断言', String(err && err.message ? err.message : err))
+    }
+
+    // ── 比价页展开态：每个站一行，改价输入 + 官方折扣列都在 ──
+    try {
+      const group = {
+        modelKey: 'm1',
+        spreadPct: 50,
+        providerCount: 2,
+        official: { in: 1, out: 1, currency: 'RUSD', blendedCnyPerMtok: 1 },
+        rows: [
+          { offerId: 'o1', providerId: 'p1', group: 'default', isCheapest: true, inPrice: 0.5, outPrice: 0.5, inCnyPerMtok: 0.07, blendedCnyPerMtok: 0.07, pricingMode: 'manual', currency: 'USD', deltaPct: 0, cacheHitRate: 0.9, ttftMs: 800 },
+          { offerId: 'o2', providerId: 'p2', group: 'vip', inPrice: 1, outPrice: 1, inCnyPerMtok: 0.14, blendedCnyPerMtok: 0.14, pricingMode: 'ratio', ratio: 0.5, currency: 'CNY', deltaPct: 100 },
+        ],
+      }
+      const ctx = {
+        settings: { fx: { usdCny: 7.1 } }, scores: {}, nameMap: { p1: '秋', p2: '北辰' }, freeMap: {},
+        collapse: { 'pricing:m1': true }, toggle() {}, benchmarks: {}, busy: '', setBusy() {}, setMsg() {},
+        reload() {}, dupFor: null, setDupFor() {}, rev: 0, bump() {},
+      }
+      const panel = internals.pricingGroupPanel(group, ctx)
+      const text = textOf(panel).replace(/\s+/g, ' ')
+      if (text.includes('官方折扣') && text.includes('输入价') && text.includes('输出价') && text.includes('7.0%') && text.includes('14%')) {
+        ok('比价展开态：一行一站 + 改价输入 + 官方折扣（7.0% / 14.0%）')
+      } else fail('比价展开态', text.slice(0, 240))
+      const inputs = []
+      const walkIn = (n) => {
+        if (!n || typeof n !== 'object') return
+        if (Array.isArray(n)) { n.forEach(walkIn); return }
+        if (typeof n.type === 'function') { walkIn(n.type(n.props)); return }
+        if (n.type === 'input') inputs.push(n.props)
+        if (n.props && n.props.children !== undefined) walkIn(n.props.children)
+      }
+      walkIn(panel)
+      const blurSaved = inputs.filter((p) => typeof p.onBlur === 'function').length
+      if (inputs.length >= 6 && blurSaved >= 4) ok('比价展开态：改价输入失焦即存（onBlur）', `${blurSaved}/${inputs.length} 个输入框挂 onBlur`)
+      else fail('比价改价输入', `inputs=${inputs.length} onBlur=${blurSaved}`)
+    } catch (err) {
+      fail('比价展开态', String(err && err.message ? err.message : err))
+    }
+
+    // ── 基准价口径兜底：服务端没给 baseBasis 时，用基准价表峰/谷价比对（±3%）──
+    try {
+      const basisCase = (bench, inPrice, outPrice) => {
+        const fx = {
+          ...fixtureState,
+          state: {
+            ...fixtureState.state,
+            benchmarks: { m1: bench },
+            ranked: [{ modelKey: 'm1', spreadPct: 0, providerCount: 1, rows: [{ offerId: 'o1', providerId: 'p1', isCheapest: true, group: 'default', inPrice: inPrice, outPrice: outPrice, inCnyPerMtok: 1, blendedCnyPerMtok: 1 }] }],
+          },
+        }
+        return textOf(internals.PricesView({ api: { health: fixtureHealth, state: fx, reload() {} }, health: fixtureHealth, state: fx })).replace(/\s+/g, ' ')
+      }
+      const peak = basisCase({ in: 2, out: 10, offPeakIn: 1, offPeakOut: 5 }, 2, 10)
+      const offpeak = basisCase({ in: 2, out: 10, offPeakIn: 1, offPeakOut: 5 }, 1, 5)
+      const custom = basisCase({ in: 2, out: 10, offPeakIn: 1, offPeakOut: 5 }, 3, 7)
+      const unknown = basisCase({ in: 2, out: 10 }, 3, 7)
+      if (peak.includes('峰') && offpeak.includes('谷') && custom.includes('自定')) ok('基准价口径角标：峰 / 谷 / 自定 三种都能判出来')
+      else fail('基准价口径三分支', JSON.stringify({ peak: peak.slice(0, 80), offpeak: offpeak.slice(0, 80), custom: custom.slice(0, 80) }))
+      if (!unknown.includes('峰') && !unknown.includes('谷') && !unknown.includes('自定')) ok('官方只有峰价、没有谷价时不硬标「自定」（避免误判）')
+      else fail('无谷价时不误标', unknown.slice(0, 120))
+    } catch (err) {
+      fail('基准价口径兜底', String(err && err.message ? err.message : err))
+    }
+
+    // ── 免费页：池子状态 + 一行一个模型 + 不可用原因（2026-12-05 改版）──
+    try {
+      const src = await readFile(join(root, 'lib', 'client.js'), 'utf8')
+      const usable = {
+        id: 'fo1', upstreamName: 'qwen-free', providerId: 'p1', group: 'free',
+        freeQuota: { unit: 'request', limit: 100, used: 10, window: 'day', resetAt: new Date(Date.now() + 3600000).toISOString() },
+        gate: null, score: { samples: 5, fingerprintRate: 1, ttftMs: 800 },
+      }
+      const blocked = {
+        id: 'fo2', upstreamName: 'glm-free', providerId: 'p2', group: 'free',
+        gate: { label: '额度用尽', why: '这个窗口的免费额度已经用完' }, score: {},
+      }
+      const freeFixture = {
+        ...fixtureState,
+        state: { ...fixtureState.state, freePool: { relay: [usable, blocked], platforms: [], accounts: [], crossPane: 'remaining' } },
+      }
+      const freeText = textOf(internals.FreeView({
+        api: { health: fixtureHealth, state: freeFixture, reload() {} },
+        health: fixtureHealth,
+        state: freeFixture,
+      })).replace(/\s+/g, ' ')
+      if (freeText.includes('1 个可用') && freeText.includes('1 个不可用')) ok('免费页顶部先说池子状态（可用 / 不可用）')
+      else fail('免费页池子状态', freeText.slice(0, 200))
+      if (freeText.includes('qwen-free') && freeText.includes('额度用尽') && freeText.includes('这个窗口的免费额度已经用完')) ok('免费页一行一个模型，不可用行给出原因')
+      else fail('免费页一行一模型', freeText.slice(0, 260))
+      const emptyFree = textOf(internals.FreeView({
+        api: { health: fixtureHealth, state: { ...fixtureState, state: { ...fixtureState.state, freePool: { relay: [], platforms: [], accounts: [] } } }, reload() {} },
+        health: fixtureHealth,
+        state: { ...fixtureState, state: { ...fixtureState.state, freePool: { relay: [], platforms: [], accounts: [] } } },
+      })).replace(/\s+/g, ' ')
+      if (emptyFree.includes('免费池现在是空的') && emptyFree.includes('空不等于 0')) ok('免费页空态说清「为什么空」')
+      else fail('免费页空态', emptyFree.slice(0, 200))
+      if (src.includes('.ma-root .simple-row{') && src.includes('.ma-root .gw-key-row{') && src.includes('.ma-root .free-list{')) {
+        ok('样式收口：simple-row / gw-key / free-list 都补了主题令牌规则（此前 .simple-* 完全没有 CSS）')
+      } else fail('样式收口', '缺少新增 CSS')
+    } catch (err) {
+      fail('免费页改版断言', String(err && err.message ? err.message : err))
+    }
+
+    // ── 基准价页：一行一模型 + 编辑/删除 + 从账单校准（2026-12-05 改版）──
+    try {
+      const src = await readFile(join(root, 'lib', 'client.js'), 'utf8')
+      const benchNow = new Date(Date.now() - 3600 * 1000).toISOString()
+      const benchFixture = {
+        ...fixtureState,
+        state: {
+          ...fixtureState.state,
+          benchmarks: {
+            'gpt-4o': { display: 'GPT-4o', in: 2.5, out: 10, currency: 'RUSD', source: 'seed', updatedAt: benchNow },
+            'deepseek-v4.1-flash': { display: '', in: 2, out: 8, offPeakIn: 1, offPeakOut: 4, currency: 'USD', source: 'manual', updatedAt: benchNow },
+          },
+          offers: fixtureState.state.offers.concat([{ id: 'o9', providerId: 'p2', upstreamName: 'gpt-4o', modelKey: 'gpt-4o', benchmarkKey: 'gpt-4o', group: 'default' }]),
+        },
+      }
+      const benchText = textOf(internals.BenchmarkView({
+        api: { health: fixtureHealth, state: benchFixture, reload() {} },
+        health: fixtureHealth,
+        state: benchFixture,
+      })).replace(/\s+/g, ' ')
+      if (benchText.includes('gpt-4o') && benchText.includes('R$2.50') && benchText.includes('/M')) {
+        ok('基准价页一行一模型（模型 + 官方价 + 币种）')
+      } else fail('基准价页一行一模型', benchText.slice(0, 220))
+      if (benchText.includes('内置') && benchText.includes('小时前') && benchText.includes('谷')) ok('基准价页带来源 / 更新时间 / 谷价')
+      else fail('基准价页来源与时间', benchText.slice(0, 240))
+      if (benchText.includes('从账单校准') && benchText.includes('编辑') && benchText.includes('删除')) ok('基准价页有「从账单校准」入口与编辑/删除')
+      else fail('基准价页入口', benchText.slice(0, 240))
+      if (!benchText.includes('空闲价（入 / 出）') && src.includes("className: 'bench-row'")) ok('基准价页不再是 6 列宽表（改行式）')
+      else fail('基准价页仍像宽表', benchText.slice(0, 160))
+      if (src.includes("fetchJson('price-calibrate?providerId='") && src.includes("writeOp('PUT', '/api/benchmarks'")) ok('校准只读透传 + 编辑仍走 PUT /api/benchmarks')
+      else fail('基准价读写接线', 'missing price-calibrate or PUT')
+      if (/window\.confirm\([\s\S]{0,80}删除基准价/.test(src)) ok('基准价删除有二次确认')
+      else fail('基准价删除确认', 'missing confirm')
+    } catch (err) {
+      fail('基准价页改版断言', String(err && err.message ? err.message : err))
+    }
+
+    // ── 探针页：只读列表 + 手动触发（触发前说明会打真实请求）──
+    try {
+      const src = await readFile(join(root, 'lib', 'client.js'), 'utf8')
+      const probeText = textOf(internals.ProbesView({
+        api: { health: fixtureHealth, state: fixtureState, reload() {} },
         health: fixtureHealth,
         state: fixtureState,
-      }))
-      const leaks = ['API Keys', 'sk-mapi', '复制完整 Key', '把 Key', '轮换']
-      const hit = leaks.filter((s) => gw.includes(s))
-      if (!hit.length && gw.includes('复制地址')) ok('接入页不再展示 Key', '接入地址收编 / 无 Key 文案')
-      else fail('接入页不再展示 Key', 'leaks=' + hit.join(',') + ' | ' + gw.slice(0, 120))
+      })).replace(/\s+/g, ' ')
+      if (probeText.includes('最近探测') && probeText.includes('结果摘要') && probeText.includes('秋-官转')) {
+        ok('探针页一行一个供给（模型 / 站 / 状态 / 最近探测 / 摘要）')
+      } else fail('探针页列表', probeText.slice(0, 240))
+      if (probeText.includes('只读列表') && probeText.includes('手动触发')) ok('探针页标明只读 + 手动触发')
+      else fail('探针页只读说明', probeText.slice(0, 200))
+      if (/window\.confirm\([\s\S]{0,120}真实请求/.test(src)) ok('探针触发前二次确认并说明会产生真实请求')
+      else fail('探针触发确认', 'missing confirm + 真实请求')
+      if (probeText.includes('检测口径')) ok('探针参数收进「检测口径」折叠区（主动作是列表）')
+      else fail('探针参数位置', probeText.slice(0, 200))
     } catch (err) {
-      fail('接入页不再展示 Key', String(err && err.message ? err.message : err))
+      fail('探针页改版断言', String(err && err.message ? err.message : err))
+    }
+
+    // ── 用量页：今日 / 近 7 天 + 一张图 + 一张表（2026-12-05 改版）──
+    try {
+      const src = await readFile(join(root, 'lib', 'client.js'), 'utf8')
+      const usageText = textOf(internals.UsageView({
+        api: { health: fixtureHealth, state: fixtureState, reload() {} },
+        health: fixtureHealth,
+        state: fixtureState,
+      })).replace(/\s+/g, ' ')
+      if (usageText.includes('今日') && usageText.includes('近 7 天')) ok('用量页有今日 / 近 7 天切换')
+      else fail('用量页区间切换', usageText.slice(0, 200))
+      if (usageText.includes('近 7 天趋势') && usageText.includes('按站点') && usageText.includes('按模型')) ok('用量页一张趋势图 + 一张表（按站/按模型切换）')
+      else fail('用量页图表与表', usageText.slice(0, 240))
+      if (src.includes("fetchJson('usage?days=1'") && src.includes("fetchJson('usage?days=7'")) ok('用量页走宿主只读透传 usage?days=N（不再禁用 7/90 天）')
+      else fail('用量页取数', 'missing usage?days=')
+      if (!src.includes('USAGE_RANGE_TITLE')) ok('用量页已删掉「7/90 天不可用」的过期说明')
+      else fail('用量页过期说明', 'USAGE_RANGE_TITLE still there')
+      // 快照回退：拿不到 days=1 时，「今日」必须从 byDay 里抠今天，不能把整窗口当今天
+      const dump = { byDay: {}, totals: { requests: 999, input: 50, output: 50 } }
+      for (let i = 0; i < 9; i += 1) {
+        const d = new Date(Date.now() - i * 86400000)
+        const key = d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0')
+        dump.byDay[key] = { requests: i === 0 ? 1234 : 10, input: 1, output: 1, errors: 0 }
+      }
+      const dumpFixture = { ...fixtureState, state: { ...fixtureState.state, usage: dump } }
+      const dumpText = textOf(internals.UsageView({
+        api: { health: fixtureHealth, state: dumpFixture, reload() {} },
+        health: fixtureHealth,
+        state: dumpFixture,
+      })).replace(/\s+/g, ' ')
+      if (dumpText.includes('今天 1234 次请求')) ok('用量页快照回退：今日从 byDay 里取，不拿整窗口冒充', '1234')
+      else fail('用量页今日回退', dumpText.slice(0, 180))
+      const bars = (dumpText.match(/\b\d{2}-\d{2}\b/g) || []).length
+      if (bars <= 7) ok('用量页趋势图只画最近 7 天（回退时也不画 30 天）', String(bars) + ' 个日期')
+      else fail('用量页趋势图天数', String(bars))
+    } catch (err) {
+      fail('用量页改版断言', String(err && err.message ? err.message : err))
+    }
+
+    // ── host：两条新只读透传（用量按天 / 账单校准）──
+    try {
+      const routesSrc = await readFile(join(root, 'lib', 'routes.js'), 'utf8')
+      const hasUsage = routesSrc.includes("sub === 'usage' && method === 'GET'") && routesSrc.includes('/api/usage?days=')
+      const hasCal = routesSrc.includes("sub === 'price-calibrate' && method === 'GET'") && routesSrc.includes('/api/price-calibrate?providerId=')
+      if (hasUsage && hasCal) ok('host 新增两条只读透传：/usage（按天）与 /price-calibrate（账单校准）')
+      else fail('host 只读透传', JSON.stringify({ hasUsage, hasCal }))
+      const generic = /sub\s*===\s*'[^']*'\s*&&[^\n]*forwardToDaemon\([^\n]*\/api\//.test(routesSrc)
+      if (generic) ok('透传仍按逐条路径显式放行（不是通配反代）')
+    } catch (err) {
+      fail('host 只读透传断言', String(err && err.message ? err.message : err))
+    }
+
+    // ── 决策页原因文案：「未探测」和「证据不足」不再共用一句（2026-12-05 收口）──
+    try {
+      const reason = internals.decisionReasonText
+      if (typeof reason !== 'function') throw new Error('decisionReasonText 未导出')
+      const unknown = reason({ status: 'unknown', statusReason: '没有可信样本' })
+      const thin = reason({ status: 'inconclusive', statusReason: '没有可信样本', samples: 1 })
+      const healthy = reason({ status: 'healthy', statusReason: '探针 30 次全过' })
+      if (unknown === '还没跑过探测，没有证据' && thin === '探测样本太少，暂时不算数') {
+        ok('决策页：未探测 / 证据不足 各自一句原因（不再共用「没有可信样本」）')
+      } else fail('决策页原因文案', JSON.stringify({ unknown, thin }))
+      if (healthy === '探针 30 次全过') ok('其余状态仍用服务端的具体原因（不覆盖）')
+      else fail('其余状态原因', healthy)
+      const src = await readFile(join(root, 'lib', 'client.js'), 'utf8')
+      const wired = src.split('decisionReasonText(').length - 1
+      if (wired >= 4) ok('原因小字两处渲染都走 decisionReasonText', wired + ' 处引用')
+      else fail('原因小文接线', wired + ' 处')
+    } catch (err) {
+      fail('决策页原因文案', String(err && err.message ? err.message : err))
+    }
+
+    // ── 网关页：指标 / 审计的占位入口（不显示任何数据）──
+    try {
+      const src = await readFile(join(root, 'lib', 'client.js'), 'utf8')
+      const gw = textOf(internals.GatewayView({
+        api: { health: fixtureHealth, state: fixtureState, reload() {} },
+        health: fixtureHealth,
+        state: fixtureState,
+      })).replace(/\s+/g, ' ')
+      if (gw.includes('运行指标') && gw.includes('审计日志') && gw.includes('等待后端接口')) {
+        ok('网关页有「运行指标 / 审计日志」占位入口，并写明等待后端接口')
+      } else fail('指标/审计占位入口', gw.slice(0, 220))
+      const placeholders = []
+      const walk = (n) => {
+        if (!n || typeof n !== 'object') return
+        if (Array.isArray(n)) { n.forEach(walk); return }
+        if (typeof n.type === 'function') { walk(n.type(n.props)); return }
+        const kids = n.props && n.props.children
+        if (n.type === 'button' && kids && String(kids.join ? kids.join('') : kids).includes('等待后端接口')) placeholders.push(n.props)
+        if (kids !== undefined) walk(kids)
+      }
+      walk(internals.GatewayView({ api: { health: fixtureHealth, state: fixtureState, reload() {} }, health: fixtureHealth, state: fixtureState }))
+      if (placeholders.length === 2 && placeholders.every((p) => p.disabled === true)) {
+        ok('两个占位入口都是 disabled（点不动、不伪造数据）', placeholders.length + ' 个')
+      } else fail('占位入口状态', JSON.stringify(placeholders.map((p) => p.disabled)))
+    } catch (err) {
+      fail('指标/审计占位入口', String(err && err.message ? err.message : err))
+    }
+
+    // ── 全局样式收口：内联字号/圆角/间距不再写死，颜色走令牌 ──
+    try {
+      const parts = ['05-overview.js', '10-monitor.js', '20-free.js', '30-gateway.js', '40-benchmark.js', '50-pricing.js', '60-decision.js', '70-probes.js', '80-usage.js']
+      const badSize = []
+      const badRadius = []
+      const badSpace = []
+      for (const part of parts) {
+        const src = await readFile(join(root, 'src', 'parts', part), 'utf8')
+        for (const m of src.matchAll(/fontSize: *'(\d+)px'/g)) badSize.push(part + ':' + m[1])
+        for (const m of src.matchAll(/borderRadius: *'(\d+)px'/g)) badRadius.push(part + ':' + m[1])
+        for (const m of src.matchAll(/(?:padding|margin|gap): *'([^']*)'/g)) {
+          for (const piece of m[1].split(/\s+/)) {
+            const n = /^(\d+)px$/.exec(piece)
+            const v = n ? Number(n[1]) : null
+            // 布局间距必须是 8 的倍数；2/4px 是发丝级（分隔线、图标与文字之间），允许
+            if (v !== null && v % 8 !== 0 && v !== 2 && v !== 4) badSpace.push(part + ':' + m[1])
+          }
+        }
+      }
+      if (!badSize.length) ok('9 个片段里没有写死的内联字号（走 --fs-*）')
+      else fail('内联字号字面量', JSON.stringify(badSize.slice(0, 5)))
+      if (!badRadius.length) ok('9 个片段里没有写死的圆角（走 --radius / --radius-sm）')
+      else fail('内联圆角字面量', JSON.stringify(badRadius.slice(0, 5)))
+      if (!badSpace.length) ok('9 个片段里的内联间距都是 8 的倍数')
+      else fail('内联间距不是 8 的倍数', JSON.stringify(badSpace.slice(0, 8)))
+      const cssSrc = await readFile(join(root, 'lib', 'client.js'), 'utf8')
+      if (cssSrc.includes('--radius-sm:8px')) ok('补充 --radius-sm 令牌（宿主 12px 外层 + 8px 内层）')
+      else fail('--radius-sm 令牌', 'missing')
+    } catch (err) {
+      fail('全局样式收口', String(err && err.message ? err.message : err))
     }
 
     // ── 「接入」页（原网关页，第 2 个页签）：模型接入卡自概览挪入、入口卡收编、死开关删除 ─────────────
@@ -1120,7 +1493,7 @@ try {
       else fail('原因小字 title', '未找到')
 
       // 新写/改写的三个片段里不许出现裸色值：颜色一律走主题变量
-      for (const part of ['05-overview.js', '60-decision.js']) {
+      for (const part of ['05-overview.js', '60-decision.js', '20-free.js', '30-gateway.js', '50-pricing.js', '40-benchmark.js', '70-probes.js', '80-usage.js']) {
         const src = await readFile(join(root, 'src', 'parts', part), 'utf8')
         const bare = src.match(/#[0-9a-fA-F]{3,8}\b|rgba?\(/g) || []
         if (bare.length === 0) ok(`${part} 不含裸色值（颜色走主题变量）`)

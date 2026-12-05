@@ -31,6 +31,18 @@ function decisionStatus(candidate) {
   return { label: '可用', cls: 'ok' }
 }
 
+/**
+ * 原因小字：`未探测` 与 `证据不足` 服务端给的是同一句「没有可信样本」，
+ * 但「没跑过探测」和「跑了但样本太少」是两件事，放进同一句话会互相误导。
+ * 这两种状态由面板按状态分开说，其余状态仍用服务端更具体的原因。
+ */
+function decisionReasonText(candidate) {
+  if (!candidate) return ''
+  if (candidate.status === 'unknown') return '还没跑过探测，没有证据'
+  if (candidate.status === 'inconclusive') return '探测样本太少，暂时不算数'
+  return candidate.statusReason || ''
+}
+
 function decisionPriceText(cny, settings) {
   if (typeof pricingPriceText === 'function') return pricingPriceText(cny, settings)
   return fmtMoney(cny)
@@ -120,7 +132,7 @@ function decisionRow(candidate, index, decision, ctx) {
       'td',
       null,
       h('span', { className: 'badge ' + badge.cls }, badge.label),
-      candidate.statusReason ? h('div', { className: 'sub' }, candidate.statusReason) : null,
+      decisionReasonText(candidate) ? h('div', { className: 'sub' }, decisionReasonText(candidate)) : null,
     ),
   )
 }
@@ -137,6 +149,9 @@ function decisionSummaryRow(decision, ctx, isCollapsed) {
     if (candidates[i].offerId === decision.chosenOfferId) { chosen = candidates[i]; break }
   }
   var badge = chosen ? decisionStatus(chosen) : { cls: '', label: '无可用' }
+  // 没有选中项时，原因取自第一个候选：说清「为什么一个都用不上」，
+  // 而不是笼统写「准入通过」（那会把不可用的行读成可用）。
+  var reasonCandidate = chosen || (candidates.length ? candidates[0] : null)
   var panelKey = 'decision:' + decision.modelKey
   var chipClass = ''
   if (chosen && chosen.group && typeof pricingGroupChipClass === 'function') {
@@ -168,7 +183,7 @@ function decisionSummaryRow(decision, ctx, isCollapsed) {
       'span',
       { className: 'simple-status' },
       h('span', { className: 'badge ' + badge.cls }, badge.label),
-      h('span', { className: 'simple-reason', title: chosen && chosen.statusReason ? chosen.statusReason : '' }, chosen && chosen.statusReason ? chosen.statusReason : '准入通过'),
+      h('span', { className: 'simple-reason', title: decisionReasonText(reasonCandidate) || '' }, decisionReasonText(reasonCandidate) || (chosen ? '准入通过' : '没有可用供给')),
     ),
   )
 }

@@ -1,6 +1,7 @@
-// ── 探针页：移植 web/app.js renderProbes()（2364-2481）────────────────
-// 主动探测（POST /api/probes/run 在白名单里，真实可用）＋ 三个设置项
-// （PATCH /api/settings 也在白名单里）。展开行照网页版两栏 detail-grid。
+// ── 探针页（2026-12-05 改版）：只读列表 + 手动触发 ──────────────────
+// 一行一个供给：模型 / 站 / 状态 / 最近探测 / 结果摘要；点开看判定依据。
+// 两个动作都会真发上游请求（每模型 5 个），所以触发前要二次确认。
+// 检测口径（自动间隔 / 评分有效期 / 首字上限）收进折叠区，走 PATCH /api/settings。
 
 var PROBES_STATUS = {
   healthy: { label: '健康', cls: 'ok' },
@@ -182,83 +183,87 @@ function probesDetail(score) {
   )
 }
 
-function probesOfferRows(provider, offers, ctx) {
+/** 列表排序：不健康 / 过期的先出来，健康的沉底；同组按名字。 */
+function probesRank(score) {
+  var status = (score && score.status) || 'unknown'
+  if (status === 'unstable') return 0
+  if (status === 'degraded') return 1
+  if (status === 'stale') return 2
+  if (status === 'inconclusive') return 3
+  if (status === 'unknown') return 4
+  return 5
+}
+
+/** 一行结果摘要：好话不重复说，只把「哪里不对」和关键数字摆出来。 */
+function probesSummaryText(score) {
+  if (!score || !score.samples) return '还没探测过'
+  if (score.blocked) return probesBlockedLabel(score.blocked)
+  var parts = []
+  parts.push('可用 ' + probesPct(score.availability))
+  parts.push('指纹 ' + probesPct(score.fingerprintRate))
+  if (score.truncationRate !== null && score.truncationRate !== undefined && score.truncationRate < 1) parts.push('截断 ' + probesPct(score.truncationRate))
+  if (score.billingRate !== null && score.billingRate !== undefined && score.billingRate < 1) parts.push('计费 ' + probesPct(score.billingRate))
+  if (score.ttftMs) parts.push('首字 ' + score.ttftMs + 'ms')
+  return parts.join(' · ')
+}
+
+/**
+ * 一行一个供给：模型 / 站 / 状态 / 最近探测 / 结果摘要。
+ * 只读列表，唯一的动作是「探测」——它是这一页唯一会花钱的操作，所以要确认。
+ */
+function probesListRows(offers, nameMap, freeMap, ctx) {
   var rows = []
-  offers.forEach(function (offer) {
-    var score = ctx.scores[offer.id]
+  var ordered = offers.slice().sort(function (a, b) {
+    var sa = ctx.scores[a.id] || null
+    var sb = ctx.scores[b.id] || null
+    var ra = probesRank(sa)
+    var rb = probesRank(sb)
+    if (ra !== rb) return ra - rb
+    return String(a.upstreamName || '').localeCompare(String(b.upstreamName || ''))
+  })
+  ordered.forEach(function (offer) {
+    var score = ctx.scores[offer.id] || null
     var status = probesStatus(score && score.status)
     var hasDetail = Boolean(score && score.samples > 0)
     var isOpen = Boolean(ctx.expanded[offer.id])
     var busy = ctx.busyOffer === offer.id
-    var statusCell = score && score.blocked
-      ? h('span', { className: 'badge warn' }, probesBlockedLabel(score.blocked))
-      : [
-          h('span', { key: 'badge', className: 'badge ' + status.cls }, status.label),
-          score && score.confidence !== 'high'
-            ? h('div', { key: 'samples', className: 'sub' }, (score.samples || 0) + (score.trafficSamples || 0) + ' 样本')
-            : null,
-        ]
-
+    var lastProbe = score && score.lastProbeAt ? probesRelTime(score.lastProbeAt) : '—'
+    var lastEvidence = score && score.evidenceAt ? probesRelTime(score.evidenceAt) : '—'
+    var summary = probesSummaryText(score)
     rows.push(
-      h(
-        'tr',
-        {
-          key: offer.id,
-          style: hasDetail ? { cursor: 'pointer' } : undefined,
-          onClick: hasDetail
-            ? function () {
-                ctx.toggleDetail(offer.id)
-              }
-            : undefined,
-        },
-        h(
-          'td',
-          { className: 'mono' },
-          offer.upstreamName,
-          offer.group
-            ? h('span', { className: 'badge ' + probesChip(ctx.freeMap, offer.providerId, offer.group) }, offer.group)
-            : null,
-          hasDetail ? h('span', { style: { color: 'var(--faint)', fontSize: '10px' } }, ' ▾') : null,
-        ),
-        h('td', null, statusCell),
-        h('td', { className: 'num' }, probesPct(score && score.availability)),
-        h('td', { className: 'num' }, probesPct(score && score.fingerprintRate)),
-        h('td', { className: 'num' }, probesPct(score && score.truncationRate)),
-        h('td', { className: 'num' }, probesPct(score && score.billingRate)),
-        h('td', { className: 'num' }, score && score.ttftMs ? score.ttftMs + 'ms' : '—'),
-        h(
-          'td',
-          { style: { color: 'var(--faint)' }, title: '探针：' + probesRelTime(score && score.lastProbeAt) },
-          probesRelTime(score && score.evidenceAt),
-        ),
-        h(
-          'td',
-          { className: 'num' },
-          h(
-            'button',
-            {
-              type: 'button',
-              className: 'ghost',
-              disabled: ctx.probingAll || busy,
-              title: 'POST /api/probes/run（limit: 1）：给这个供给发 5 个请求',
-              onClick: function (event) {
-                event.stopPropagation()
-                ctx.runProbe(offer.id)
-              },
-            },
-            busy ? '探测中…' : '探测',
-          ),
-        ),
+      h('div', {
+        key: offer.id,
+        className: 'probe-row' + (isOpen ? ' is-open' : '') + (hasDetail ? ' is-clickable' : ''),
+        onClick: hasDetail ? function () { ctx.toggleDetail(offer.id) } : undefined,
+        title: hasDetail ? '点一下看这个供给的判定依据' : '',
+      },
+        h('span', { className: 'probe-row-main' },
+          h('b', { className: 'mono' }, offer.upstreamName || '—'),
+          offer.group ? h('span', { className: 'badge ' + probesChip(freeMap, offer.providerId, offer.group) }, offer.group) : null),
+        h('span', { className: 'probe-row-site' }, nameMap[offer.providerId] || '—'),
+        h('span', { className: 'probe-row-status' },
+          score && score.blocked ? h(Badge, { tone: 'warn' }, probesBlockedLabel(score.blocked)) : h(Badge, { tone: status.cls }, status.label),
+          score && score.confidence && score.confidence !== 'high'
+            ? h('span', { className: 'probe-row-samples' }, (score.samples || 0) + (score.trafficSamples || 0) + ' 样本')
+            : null),
+        h('span', { className: 'probe-row-time', title: '最近证据：' + lastEvidence }, lastProbe),
+        h('span', { className: 'probe-row-summary', title: summary }, summary),
+        h('span', { className: 'grow' }),
+        h('button', {
+          type: 'button',
+          className: 'ghost tiny',
+          disabled: ctx.probingAll || busy,
+          title: '给这个供给发 5 个真实请求（会产生上游调用）',
+          onClick: function (event) {
+            event.stopPropagation()
+            ctx.runProbe(offer)
+          },
+        }, busy ? '探测中…' : '探测'),
       ),
     )
-
     if (hasDetail) {
       rows.push(
-        h(
-          'tr',
-          { key: offer.id + ':detail', className: 'detail-row', hidden: !isOpen },
-          h('td', { colSpan: 9 }, probesDetail(score)),
-        ),
+        h('div', { key: offer.id + ':detail', className: 'probe-detail', hidden: !isOpen }, probesDetail(score)),
       )
     }
   })
@@ -273,9 +278,6 @@ function ProbesView(props) {
   var offers = Array.isArray(state.offers) ? state.offers : []
   var scores = state.scores || {}
 
-  var collapsePair = React.useState({})
-  var collapse = collapsePair[0]
-  var setCollapse = collapsePair[1]
   var expandedPair = React.useState({})
   var expanded = expandedPair[0]
   var setExpanded = expandedPair[1]
@@ -299,15 +301,13 @@ function ProbesView(props) {
   var edits = editsPair[0]
   var setEdits = editsPair[1]
 
-  var providersWithOffers = React.useMemo(
+  var nameMap = React.useMemo(
     function () {
-      return providers.filter(function (provider) {
-        return offers.some(function (offer) {
-          return offer.providerId === provider.id
-        })
-      })
+      var map = {}
+      providers.forEach(function (p) { map[p.id] = p.name || p.id })
+      return map
     },
-    [providers, offers],
+    [providers],
   )
 
   var freeMap = React.useMemo(
@@ -317,14 +317,19 @@ function ProbesView(props) {
     [offers],
   )
 
-  var toggle = React.useCallback(function (key) {
-    setCollapse(function (prev) {
-      var next = Object.assign({}, prev)
-      if (next[key]) delete next[key]
-      else next[key] = true
-      return next
-    })
-  }, [])
+  var counts = React.useMemo(
+    function () {
+      var out = { total: offers.length, healthy: 0, attention: 0, unknown: 0 }
+      offers.forEach(function (offer) {
+        var score = scores[offer.id]
+        if (!score || !score.samples) out.unknown += 1
+        else if (score.status === 'healthy') out.healthy += 1
+        else out.attention += 1
+      })
+      return out
+    },
+    [offers, scores],
+  )
 
   var toggleDetail = React.useCallback(function (offerId) {
     setExpanded(function (prev) {
@@ -370,10 +375,14 @@ function ProbesView(props) {
     })
   }
 
-  function runProbe(offerId) {
-    setBusyOffer(offerId)
+  /** 每个模型 5 个真实请求：探测前必须说清代价。 */
+  function runProbe(offer) {
+    if (busyOffer || probingAll) return
+    var name = (offer && offer.upstreamName) || '这个供给'
+    if (!window.confirm('探测「' + name + '」会向该站点发 5 个真实请求（消耗少量 token）。继续？')) return
+    setBusyOffer(offer.id)
     setNotice(null)
-    writeOp('POST', '/api/probes/run', { offerId: offerId, limit: 1 }).then(function (res) {
+    writeOp('POST', '/api/probes/run', { offerId: offer.id, limit: 1 }).then(function (res) {
       setBusyOffer('')
       if (!res || !res.ok) {
         setNotice({ tone: 'danger', text: (res && (res.error || res.message)) || '探测失败' })
@@ -390,6 +399,8 @@ function ProbesView(props) {
   }
 
   function runAll() {
+    if (probingAll || busyOffer) return
+    if (!window.confirm('这会挑 5 个最缺证据的供给，每个发 5 个真实请求（产生上游调用与少量 token）。继续？')) return
     setProbingAll(true)
     setNotice(null)
     writeOp('POST', '/api/probes/run', { limit: 5 }).then(function (res) {
@@ -464,210 +475,79 @@ function ProbesView(props) {
         expanded: expanded,
         busyOffer: busyOffer,
         probingAll: probingAll,
-        freeMap: freeMap,
         toggleDetail: toggleDetail,
         runProbe: runProbe,
       }
     },
-    [scores, expanded, busyOffer, probingAll, freeMap, toggleDetail],
+    [scores, expanded, busyOffer, probingAll, toggleDetail],
   )
 
-  var panels = React.useMemo(
+  var list = React.useMemo(
     function () {
-      return providersWithOffers.map(function (provider) {
-        var panelKey = 'probe:' + provider.id
-        var isCollapsed = Boolean(collapse[panelKey])
-        var own = offers.filter(function (offer) {
-          return offer.providerId === provider.id
-        })
-        return h(
-          'div',
-          { className: 'table-wrap', key: provider.id },
-          h(
-            'div',
-            { className: 'group-head' },
-            h(
-              'button',
-              {
-                type: 'button',
-                className: 'ghost tiny',
-                title: isCollapsed ? '展开' : '折叠',
-                onClick: function () {
-                  toggle(panelKey)
-                },
-              },
-              isCollapsed ? '▸' : '▾',
-            ),
-            h('span', { className: 'model' }, provider.name),
-            h('span', { className: 'count' }, own.length + ' 个模型'),
-          ),
-          isCollapsed
-            ? null
-            : h(
-                'table',
-                null,
-                h(
-                  'thead',
-                  null,
-                  h(
-                    'tr',
-                    null,
-                    h('th', null, '模型'),
-                    h('th', null, '状态'),
-                    h('th', { className: 'num' }, '可用率'),
-                    h('th', { className: 'num' }, '指纹'),
-                    h('th', { className: 'num' }, '截断'),
-                    h('th', { className: 'num' }, '计费'),
-                    h('th', { className: 'num' }, 'TTFT'),
-                    h('th', { title: '最近一次有效证据（探针或真实调用）' }, '最近证据'),
-                    h('th', null, ''),
-                  ),
-                ),
-                h('tbody', null, probesOfferRows(provider, own, ctx)),
-              ),
-        )
-      })
+      return probesListRows(offers, nameMap, freeMap, ctx)
     },
-    [providersWithOffers, offers, collapse, toggle, ctx],
+    [offers, nameMap, freeMap, ctx],
   )
 
-  if (!providersWithOffers.length) {
-    return h(
-      'section',
-      { className: 'view wide' },
-      h(
-        'div',
-        { className: 'empty' },
+  if (!offers.length) {
+    return h('section', { className: 'view wide' },
+      h('div', { className: 'empty' },
         h('h3', null, '还没有可探测的模型'),
-        h('p', null, '先在「站点」里同步模型列表，并加一个 Key。'),
-      ),
-    )
+        h('p', null, '先在「站点」里同步模型列表，并加一个 Key。同一份列表也可以从这里手动触发一次探测。')))
   }
 
-  return h(
-    'section',
-    { className: 'view wide' },
-    h(
-      'div',
-      { className: 'card' },
-      h(
-        'div',
-        { style: { display: 'flex', alignItems: 'center', gap: '16px', flexWrap: 'wrap' } },
-        h(
-          'div',
-          { style: { flex: 1, minWidth: '240px' } },
-          h('div', { style: { fontWeight: 500 } }, '主动探测'),
-          h(
-            'div',
-            { className: 'hint', style: { margin: '4px 0 0' } },
-            '每个模型发 5 个请求：指纹 + 计费、截断、缓存（连发两次）、身份自述。结果进入评分，路由据此排除可疑的站。',
-          ),
-        ),
-        h(
-          'button',
-          {
-            className: 'primary',
-            type: 'button',
-            disabled: probingAll || Boolean(busyOffer),
-            title: 'POST /api/probes/run（limit: 5，取最缺证据的 5 个供给）',
-            onClick: runAll,
-          },
-          Icon('play', { size: 14 }),
-          probingAll ? '探测中…' : '探测全部（最多 5 个）',
-        ),
-      ),
-      h(
-        'div',
-        {
-          style: {
-            display: 'flex',
-            alignItems: 'center',
-            gap: '20px',
-            flexWrap: 'wrap',
-            marginTop: '14px',
-            paddingTop: '12px',
-            borderTop: '1px dashed var(--border)',
-          },
-        },
-        h(
-          'label',
-          { className: 'field-inline' },
-          '自动探测',
-          h(
-            'select',
-            {
-              value: String(interval),
-              disabled: savingSettings,
-              onChange: function (event) {
-                var minutes = Number(event.target.value)
-                saveSetting(
-                  { probeIntervalMinutes: minutes },
-                  minutes ? '自动探测已开启：每 ' + (minutes >= 60 ? minutes / 60 + ' 小时' : minutes + ' 分钟') : '自动探测已关闭',
-                )
-              },
-            },
-            PROBES_INTERVALS.map(function (pair) {
-              return h('option', { key: 'iv' + pair[0], value: String(pair[0]) }, pair[1])
-            }),
-          ),
-        ),
-        h(
-          'label',
-          { className: 'field-inline' },
-          '评分有效期',
-          h('input', {
-            type: 'number',
-            min: '1',
-            max: '72',
-            value: maxAgeText,
-            disabled: savingSettings,
-            style: { width: '68px' },
-            title: '1 ~ 72 小时；回车或移开焦点才保存',
-            onChange: editsOnChange('age'),
-            onBlur: commitMaxAge,
-            onKeyDown: commitOnEnter(commitMaxAge),
-          }),
-          '小时',
-        ),
-        h(
-          'label',
-          { className: 'field-inline' },
-          '首字上限',
-          h('input', {
-            type: 'number',
-            min: '0',
-            max: '60000',
-            step: '500',
-            value: maxTtftText,
-            disabled: savingSettings,
-            style: { width: '82px' },
-            title: '0 ~ 60000ms；回车或移开焦点才保存',
-            onChange: editsOnChange('ttft'),
-            onBlur: commitMaxTtft,
-            onKeyDown: commitOnEnter(commitMaxTtft),
-          }),
-          'ms',
-        ),
-        h('span', { className: 'hint', style: { margin: 0 } }, '0 = 不限；超过上限的供给不参与路由'),
-      ),
-      h(
-        'div',
-        { className: 'hint', style: { marginTop: '8px' } },
-        '有效期决定「允许错过几轮探测」：最近一次有效证据（探针或真实调用）超过它就判过期。探测间隔不能超过有效期的一半，否则供给会在两轮探测之间整段过期。',
-      ),
-    ),
+  return h('section', { className: 'view wide' },
+    h('div', { className: 'view-head' },
+      h('div', null,
+        h('h2', null, '探针'),
+        h('p', { className: 'desc' }, '只读列表：' + counts.total + ' 个供给，' + counts.healthy + ' 个健康，' + counts.attention + ' 个需要关注。手动触发会给站点发真实请求。')),
+      h('div', { className: 'view-actions' },
+        h('button', { className: 'primary', type: 'button', disabled: probingAll || Boolean(busyOffer), title: '挑 5 个最缺证据的供给，每个发 5 个请求', onClick: runAll },
+          Icon('play', { size: 14 }), probingAll ? '探测中…' : '探测最缺证据的 5 个'))),
+
+    h('div', { className: 'probe-list' },
+      h('div', { className: 'probe-list-head' },
+        h('span', null, '模型'),
+        h('span', null, '站'),
+        h('span', null, '状态'),
+        h('span', null, '最近探测'),
+        h('span', null, '结果摘要'),
+        h('span', null, '')),
+      list),
+
     notice
-      ? h(
-          'div',
-          { className: 'alert' + (notice.tone === 'danger' ? ' danger' : ''), style: { marginTop: '12px' } },
-          h('div', { className: 'grow' }, h('div', { className: 'name' }, notice.text)),
-        )
+      ? h('div', { className: 'alert' + (notice.tone === 'danger' ? ' danger' : ''), style: { marginTop: '12px' } },
+          h('div', { className: 'grow' }, h('div', { className: 'name' }, notice.text)))
       : null,
-    h(
-      'p',
-      { className: 'hint' },
-      '指纹 100% 表示每次都精确返回了要求的内容，低于这个值说明上游可能把请求转给了别的模型。截断一栏是「没被截断」的比例，计费一栏是「用量正常」的比例。',
-    ),
-    panels,
+
+    h('details', { className: 'probe-settings' },
+      h('summary', null, '检测口径（自动探测间隔 / 评分有效期 / 首字上限）'),
+      h('div', { className: 'probe-settings-body' },
+        h('label', { className: 'field-inline' }, '自动探测',
+          h('select', {
+            value: String(interval),
+            disabled: savingSettings,
+            onChange: function (event) {
+              var minutes = Number(event.target.value)
+              saveSetting({ probeIntervalMinutes: minutes }, minutes ? '自动探测已开启：每 ' + (minutes >= 60 ? minutes / 60 + ' 小时' : minutes + ' 分钟') : '自动探测已关闭')
+            },
+          }, PROBES_INTERVALS.map(function (pair) {
+            return h('option', { key: 'iv' + pair[0], value: String(pair[0]) }, pair[1])
+          }))),
+        h('label', { className: 'field-inline' }, '评分有效期',
+          h('input', {
+            type: 'number', min: '1', max: '72', value: maxAgeText, disabled: savingSettings, style: { width: '68px' },
+            title: '1 ~ 72 小时；回车或移开焦点才保存',
+            onChange: editsOnChange('age'), onBlur: commitMaxAge, onKeyDown: commitOnEnter(commitMaxAge),
+          }), '小时'),
+        h('label', { className: 'field-inline' }, '首字上限',
+          h('input', {
+            type: 'number', min: '0', max: '60000', step: '500', value: maxTtftText, disabled: savingSettings, style: { width: '82px' },
+            title: '0 ~ 60000ms；回车或移开焦点才保存',
+            onChange: editsOnChange('ttft'), onBlur: commitMaxTtft, onKeyDown: commitOnEnter(commitMaxTtft),
+          }), 'ms'),
+        h('span', { className: 'hint' }, '0 = 不限；有效期超过它就判过期，探测间隔不要超过有效期的一半。'))),
+
+    h('p', { className: 'hint' }, '指纹 100% = 每次都精确返回了要求的内容；截断/计费只在低于 100% 时列出。'),
   )
 }

@@ -19,6 +19,9 @@ function pricingSaveOffer(ctx, offerId, body, okText) {
       var err = res && res.error
       var text = err && typeof err === 'object' && err.message ? err.message : String(err || '未知错误')
       ctx.setMsg({ kind: 'err', text: '保存失败：' + text })
+      // 失败回滚：这张表的输入框是非受控的，用户刚敲进去的值还留在框里。
+      // 逼所有输入框按「上一个已保存的快照」重挂一次，用户看到的就是回滚后的值。
+      if (typeof ctx.bump === 'function') ctx.bump()
     }
   })
 }
@@ -163,128 +166,172 @@ function pricingBadges(row, score, settings) {
   return out
 }
 
-function pricingRowElement(row, ctx) {
+/**
+ * 官方有效成本 → 站内口径的「输入价」。
+ * 官方 in/out 是原币种（RUSD / CNY），official.blendedCnyPerMtok 已经是站内口径；
+ * 拿两者之比还原同口径输入价——分子分母量纲对齐了，「几折」才有意义（与网页版同算法）。
+ */
+function pricingOfficialInCny(official) {
+  if (!official) return null
+  var rawIn = official.in
+  var rawOut = official.out === null || official.out === undefined ? rawIn : official.out
+  if (rawIn === null || rawIn === undefined || !isFinite(Number(rawIn))) return null
+  var rawBlend = Number(rawIn) * 0.25 + Number(rawOut) * 0.75
+  if (!(rawBlend > 0)) return null
+  var blended = Number(official.blendedCnyPerMtok)
+  if (!isFinite(blended) || blended <= 0) return null
+  return Number(rawIn) * (blended / rawBlend)
+}
+
+/** 官方折扣：本站的输入标价是原厂输入价的几折。没有官方价就是 null（不硬凑）。 */
+function pricingOfficialPct(group, row) {
+  var officialIn = pricingOfficialInCny(group && group.official)
+  if (officialIn === null || officialIn <= 0) return null
+  var num = row.inCnyPerMtok === null || row.inCnyPerMtok === undefined ? row.blendedCnyPerMtok : row.inCnyPerMtok
+  if (num === null || num === undefined || !isFinite(Number(num))) return null
+  return (Number(num) / officialIn) * 100
+}
+
+function pricingOfficialPctText(pct) {
+  if (pct === null || pct === undefined) return '—'
+  if (pct < 1) return '<1%'
+  return pct < 10 ? pct.toFixed(1) + '%' : Math.round(pct) + '%'
+}
+
+/** 价格相等判定：与 core/pricing/peak-basis.js 同一容差（±3%，账单是四舍五入后的数）。 */
+function pricingBasisNear(a, b) {
+  var x = a === null || a === undefined || a === '' ? null : Number(a)
+  var y = b === null || b === undefined || b === '' ? null : Number(b)
+  if (x === null || y === null || !isFinite(x) || !isFinite(y)) return false
+  if (y === 0) return Math.abs(x) < 1e-9
+  return Math.abs(x - y) / Math.abs(y) <= 0.03
+}
+
+function pricingBasisHit(listedIn, listedOut, offIn, offOut) {
+  var hasListed = false
+  var hasMatch = false
+  if (listedIn !== null && listedIn !== undefined && isFinite(Number(listedIn))) {
+    hasListed = true
+    if (pricingBasisNear(listedIn, offIn)) hasMatch = true
+  }
+  if (listedOut !== null && listedOut !== undefined && isFinite(Number(listedOut))) {
+    hasListed = true
+    if (pricingBasisNear(listedOut, offOut)) hasMatch = true
+  }
+  return hasListed && hasMatch
+}
+
+/**
+ * 基准价口径：这个站的原价是按官方峰价标的还是谷价标的。
+ *
+ * **服务端口径优先**（row.baseBasis 来自 core/pricing/peak-basis.js，账单优先）；
+ * 老快照没带这个字段时，用基准价表的官方峰/谷价与站上标价做兜底比对。
+ * 兜底拿不到官方谷价时只认「峰」，不认「自定」——否则会把按谷价标的站误判成自定。
+ */
+function pricingBasis(row, ctx, modelKey) {
+  if (!row) return null
+  if (row.baseBasis && row.baseBasis.kind && row.baseBasis.kind !== 'none') return row.baseBasis
+  // 供给行本身不带模型键（模型键在分组上），所以调用方要把分组名传进来
+  var key = row.benchmarkKey || modelKey || row.modelKey
+  var bench = ctx.benchmarks && key ? ctx.benchmarks[key] : null
+  if (!bench) return null
+  var official = { in: bench.in, out: bench.out, offPeakIn: bench.offPeakIn, offPeakOut: bench.offPeakOut }
+  var peakHit = pricingBasisHit(row.inPrice, row.outPrice, official.in, official.out)
+  var offPeakKnown = official.offPeakIn !== null && official.offPeakIn !== undefined
+  var offPeakHit = offPeakKnown && pricingBasisHit(row.inPrice, row.outPrice, official.offPeakIn, official.offPeakOut)
+  var kind = peakHit ? 'peak' : offPeakHit ? 'offpeak' : offPeakKnown && (row.inPrice !== null || row.outPrice !== null) ? 'custom' : 'none'
+  return { kind: kind, source: 'listed', official: official, listed: { in: row.inPrice, out: row.outPrice } }
+}
+
+/** 角标本体：峰 / 谷 上色，自定用中性灰（信息量低，不该抢眼）。 */
+function pricingBasisChip(row, ctx, modelKey) {
+  var basis = pricingBasis(row, ctx, modelKey)
+  if (!basis || (basis.kind !== 'peak' && basis.kind !== 'offpeak' && basis.kind !== 'custom')) return null
+  var official = basis.official || {}
+  var label = basis.kind === 'peak' ? '峰' : basis.kind === 'offpeak' ? '谷' : '自定'
+  var title =
+    basis.kind === 'custom'
+      ? '基准价口径：与官方峰价（' + official.in + '/' + official.out + '）和谷价都不一致（±3%），是按自己的基准标的。倍率不可横向比较。'
+      : '基准价口径：' + (basis.kind === 'peak' ? '与官方峰价 ' + official.in + '/' + official.out : '与官方谷价 ' + official.offPeakIn + '/' + official.offPeakOut) +
+        ' 一致（±3%）。同样实际单价，拿峰价当基准的站倍率天然只有拿谷价的一半——倍率不能横向比。'
+  return h('sup', { className: 'base-chip ' + basis.kind, title: title }, label)
+}
+
+/** 一行供给（展开态）：站 / 分组 / 基准 / 计价方式 / 倍率 / 输入价 / 输出价 / 单位 / 有效成本 / 官方折扣 / 价差。 */
+function pricingOfferRow(group, row, ctx) {
   var settings = ctx.settings
   var score = ctx.scores[row.offerId]
   var mode = row.pricingMode === 'ratio' ? 'ratio' : 'manual'
   var busy = ctx.busy
   var lock = busy !== '' && busy !== row.offerId // 别的行在保存：整表只读，避免并发写错乱
-  var cacheCell =
-    row.cacheHitRate === null || row.cacheHitRate === undefined ? '—' : Math.round(row.cacheHitRate * 100) + '%'
+  var rev = ctx.rev || 0
+  var cacheCell = row.cacheHitRate === null || row.cacheHitRate === undefined ? '—' : Math.round(row.cacheHitRate * 100) + '%'
+  var ttftCell = score && typeof score.ttftMs === 'number' ? Math.round(score.ttftMs) + 'ms' : '—'
   var groupCell = row.group
-    ? h(
-        'span',
-        { className: 'badge ' + pricingGroupChipClass(ctx.freeMap, row.providerId, row.group), title: row.group },
-        row.group,
-      )
+    ? h('span', { className: 'badge ' + pricingGroupChipClass(ctx.freeMap, row.providerId, row.group), title: row.group }, row.group)
     : h('span', { style: { color: 'var(--faint)' }, title: '该行的 Key 没有分组' }, '默认')
+  var pct = pricingOfficialPct(group, row)
 
-  return h(
-    'tr',
-    { key: row.offerId, className: row.isCheapest ? 'cheapest' : undefined },
-    h('td', null, ctx.nameMap[row.providerId] || '未知站'),
-    h('td', { className: 'mono' }, row.upstreamName, pricingBadges(row, score, settings)),
-    h('td', { className: 'num sub-cell' }, cacheCell),
+  var cells = [
+    // 站：上游模型名与模型键不同时补一行小字（同一模型的少数派写法是选站依据）
     h(
-      'td',
+      'span',
       null,
+      ctx.nameMap[row.providerId] || '未知站',
+      pricingBadges(row, score, settings),
+      row.upstreamName && row.upstreamName !== group.modelKey
+        ? h('div', { className: 'sub mono', title: '该站写作 ' + row.upstreamName }, row.upstreamName)
+        : null,
+    ),
+    h(
+      'span',
+      { className: 'group-chip-cell' },
+      groupCell,
+      ctx.dupFor === row.offerId
+        ? h(PricingDupInline, { ctx: ctx, offerId: row.offerId })
+        : h(
+            'button',
+            {
+              type: 'button',
+              className: 'ghost tiny',
+              disabled: ctx.busy !== '' && ctx.busy !== row.offerId,
+              title: '按新分组复制这条供给（适合「同模型多价位」的号池玩法）',
+              onClick: function () { ctx.setDupFor(row.offerId) },
+            },
+            '＋',
+          ),
+    ),
+    { num: true, node: pricingBasisChip(row, ctx, group.modelKey) || h('span', { style: { color: 'var(--faint)' }, title: '基准价表里没有这个模型的官方峰谷价，无法判定口径' }, '—') },
+    h(
+      'div',
+      { className: 'seg-mini' },
       h(
-        'span',
-        { className: 'group-chip-cell' },
-        groupCell,
-        ctx.dupFor === row.offerId
-          ? h(PricingDupInline, { ctx: ctx, offerId: row.offerId })
-          : h(
-              'button',
-              {
-                type: 'button',
-                className: 'ghost tiny',
-                disabled: ctx.busy !== '' && ctx.busy !== row.offerId,
-                title: '按新分组复制这条供给（适合「同模型多价位」的号池玩法）',
-                onClick: function () { ctx.setDupFor(row.offerId) },
-              },
-              '＋',
-            ),
+        'button',
+        {
+          type: 'button',
+          className: mode === 'ratio' ? 'is-on' : '',
+          disabled: lock,
+          title: '按倍率计价：实际价 = 基准价 × 倍率',
+          onClick: mode === 'ratio' ? undefined : function () { pricingSaveOffer(ctx, row.offerId, { pricingMode: 'ratio' }, '已切成「按倍率」：价格 = 基准价 × 倍率') },
+        },
+        '倍率',
+      ),
+      h(
+        'button',
+        {
+          type: 'button',
+          className: mode === 'manual' ? 'is-on' : '',
+          disabled: lock,
+          title: '按价格计价：直接填输入/输出单价',
+          onClick: mode === 'manual' ? undefined : function () { pricingSaveOffer(ctx, row.offerId, { pricingMode: 'manual' }, '已切成「按价格」：直接填输入/输出单价') },
+        },
+        '价格',
       ),
     ),
-    h(
-      'td',
-      null,
-      h(
-        'div',
-        { className: 'seg-mini' },
-        h(
-          'button',
-          {
-            type: 'button',
-            className: mode === 'ratio' ? 'is-on' : '',
-            disabled: lock,
-            title: '按倍率计价：实际价 = 基准价 × 倍率',
-            onClick: mode === 'ratio' ? undefined : function () { pricingSaveOffer(ctx, row.offerId, { pricingMode: 'ratio' }, '已切成「按倍率」：价格 = 基准价 × 倍率') },
-          },
-          '倍率',
-        ),
-        h(
-          'button',
-          {
-            type: 'button',
-            className: mode === 'manual' ? 'is-on' : '',
-            disabled: lock,
-            title: '按价格计价：直接填输入/输出单价',
-            onClick: mode === 'manual' ? undefined : function () { pricingSaveOffer(ctx, row.offerId, { pricingMode: 'manual' }, '已切成「按价格」：直接填输入/输出单价') },
-          },
-          '价格',
-        ),
-      ),
-    ),
-    h(
-      'td',
-      { className: 'num' },
-      h('input', {
-        key: row.offerId + ':in:' + mode + ':' + (row.inPrice == null ? '' : row.inPrice),
-        type: 'number',
-        step: '0.001',
-        placeholder: '—',
-        defaultValue: pricingNumberValue(row.inPrice),
-        disabled: lock || mode === 'ratio',
-        title: mode === 'ratio' ? '当前按倍率算，切到「价格」才能填' : '输入单价，失焦保存',
-        onBlur: pricingCommitNumber(ctx, row.offerId, 'inPrice'),
-      }),
-    ),
-    h(
-      'td',
-      { className: 'num' },
-      h('input', {
-        key: row.offerId + ':out:' + mode + ':' + (row.outPrice == null ? '' : row.outPrice),
-        type: 'number',
-        step: '0.001',
-        placeholder: '—',
-        defaultValue: row.perCall ? '' : pricingNumberValue(row.outPrice),
-        disabled: lock || row.perCall || mode === 'ratio',
-        title: row.perCall ? '按次计费不区分输入/输出' : mode === 'ratio' ? '当前按倍率算，切到「价格」才能填' : '输出单价，失焦保存',
-        onBlur: pricingCommitNumber(ctx, row.offerId, 'outPrice'),
-      }),
-    ),
-    h(
-      'td',
-      null,
-      h(
-        'div',
-        { className: 'unit-cell' },
-        h(
-          'select',
-          { value: row.currency === 'CNY' ? 'CNY' : 'USD', disabled: lock, title: '单价币种', style: { width: '70px' }, onChange: function (event) { pricingSaveOffer(ctx, row.offerId, { currency: event.target.value }, '币种已切换') } },
-          h('option', { value: 'USD' }, 'USD'),
-          h('option', { value: 'CNY' }, 'CNY'),
-        ),
-        pricingUnitBadge(row),
-      ),
-    ),
-    h(
-      'td',
-      { className: 'num' },
-      h('input', {
-        key: row.offerId + ':ratio:' + mode + ':' + (row.ratio == null ? '' : row.ratio),
+    {
+      num: true,
+      node: h('input', {
+        key: row.offerId + ':ratio:' + mode + ':' + (row.ratio == null ? '' : row.ratio) + ':r' + rev,
         type: 'number',
         step: '0.01',
         placeholder: '倍率',
@@ -294,90 +341,155 @@ function pricingRowElement(row, ctx) {
         title: mode === 'manual' ? '当前按手填单价算；这里填的倍率要切回「倍率」模式才生效' : '实际价 = 基准价 × 倍率',
         onBlur: pricingCommitNumber(ctx, row.offerId, 'ratio'),
       }),
-    ),
-    h('td', { className: 'num' }, row.ttftMs ? String(row.ttftMs) + 'ms' : '—'),
-    h('td', { className: 'num' }, pricingCostCell(row, settings)),
+    },
+    {
+      num: true,
+      node: h('input', {
+        key: row.offerId + ':in:' + mode + ':' + (row.inPrice == null ? '' : row.inPrice) + ':r' + rev,
+        type: 'number',
+        step: '0.001',
+        placeholder: '—',
+        defaultValue: pricingNumberValue(row.inPrice),
+        disabled: lock || mode === 'ratio',
+        title: mode === 'ratio' ? '当前按倍率算，切到「价格」才能填' : '输入单价，失焦保存；保存失败会退回上一个已保存的值',
+        onBlur: pricingCommitNumber(ctx, row.offerId, 'inPrice'),
+      }),
+    },
+    {
+      num: true,
+      node: h('input', {
+        key: row.offerId + ':out:' + mode + ':' + (row.outPrice == null ? '' : row.outPrice) + ':r' + rev,
+        type: 'number',
+        step: '0.001',
+        placeholder: '—',
+        defaultValue: row.perCall ? '' : pricingNumberValue(row.outPrice),
+        disabled: lock || row.perCall || mode === 'ratio',
+        title: row.perCall ? '按次计费不区分输入/输出' : mode === 'ratio' ? '当前按倍率算，切到「价格」才能填' : '输出单价，失焦保存；保存失败会退回上一个已保存的值',
+        onBlur: pricingCommitNumber(ctx, row.offerId, 'outPrice'),
+      }),
+    },
     h(
-      'td',
-      { className: 'num' },
-      row.isCheapest
+      'div',
+      { className: 'unit-cell' },
+      h(
+        'select',
+        { value: row.currency === 'CNY' ? 'CNY' : 'USD', disabled: lock, title: '单价币种', style: { width: '70px' }, onChange: function (event) { pricingSaveOffer(ctx, row.offerId, { currency: event.target.value }, '币种已切换') } },
+        h('option', { value: 'USD' }, 'USD'),
+        h('option', { value: 'CNY' }, 'CNY'),
+      ),
+      pricingUnitBadge(row),
+    ),
+    {
+      num: true,
+      node: h(
+        'div',
+        null,
+        pricingCostCell(row, settings),
+        h('div', { className: 'sub', title: '探针实测：缓存命中率 / 首字延迟' }, '缓存 ' + cacheCell + ' · 首字 ' + ttftCell),
+      ),
+    },
+    {
+      num: true,
+      node:
+        pct === null
+          ? h('span', { style: { color: 'var(--faint)' }, title: '基准价表里没有这个模型的官方价，算不出折扣' }, '—')
+          : h('span', { title: '本站的输入标价是原厂输入价的 ' + pricingOfficialPctText(pct) + '（同口径，不含缓存效应）' }, pricingOfficialPctText(pct)),
+    },
+    {
+      num: true,
+      node: row.isCheapest
         ? h(Badge, { tone: 'ok' }, '最便宜')
         : row.deltaPct === null || row.deltaPct === undefined
           ? '—'
           : '+' + row.deltaPct + '%',
+    },
+  ]
+
+  return { key: row.offerId, cells: cells }
+}
+
+/**
+ * 一行一模型（默认收起）：模型 / 最便宜的站+分组 / 最低有效成本 / 官方折扣 / 价差。
+ * 首屏就是一张「谁最便宜」的清单；点开才铺这个模型在各个站的报价和改价输入框。
+ */
+function pricingModelHead(group, ctx) {
+  var panelKey = 'pricing:' + group.modelKey
+  var collapsed = !ctx.collapse[panelKey]
+  var rows = Array.isArray(group.rows) ? group.rows : []
+  var cheapest = null
+  for (var i = 0; i < rows.length; i += 1) {
+    if (rows[i] && rows[i].isCheapest) { cheapest = rows[i]; break }
+  }
+  if (!cheapest && rows.length) cheapest = rows[0]
+  var chipClass = cheapest && cheapest.group ? pricingGroupChipClass(ctx.freeMap, cheapest.providerId, cheapest.group) : ''
+  var pct = cheapest ? pricingOfficialPct(group, cheapest) : null
+  var basis = cheapest ? pricingBasisChip(cheapest, ctx, group.modelKey) : null
+  return h(
+    'button',
+    {
+      type: 'button',
+      className: 'simple-row' + (collapsed ? '' : ' open'),
+      title: '点一下展开这个模型在各站的报价（可直接改价）',
+      onClick: function () { ctx.toggle(panelKey) },
+    },
+    h('span', { className: 'simple-caret' }, collapsed ? '▸' : '▾'),
+    h(
+      'span',
+      { className: 'simple-main' },
+      h('span', { className: 'simple-model mono' }, group.modelKey),
+      h(
+        'span',
+        { className: 'simple-where' },
+        cheapest ? (ctx.nameMap[cheapest.providerId] || '未知站') : '还没有报价',
+        cheapest && cheapest.group ? h('span', { className: 'badge ' + chipClass }, cheapest.group) : null,
+        basis,
+      ),
     ),
+    h('span', { className: 'simple-metric' }, h('i', null, '最低'), h('b', { className: 'num' }, cheapest ? pricingPriceText(cheapest.blendedCnyPerMtok, ctx.settings) : '—')),
+    h('span', { className: 'simple-metric' }, h('i', null, '官方'), h('b', { className: 'num' }, pricingOfficialPctText(pct))),
+    group.spreadPct === null || group.spreadPct === undefined || group.spreadPct <= 0
+      ? null
+      : h('span', { className: 'badge warn', title: '同一模型最贵与最便宜的价差' }, '价差 ' + Math.round(group.spreadPct) + '%'),
+    h('span', { className: 'simple-count' }, rows.length + ' 条'),
   )
 }
 
 function pricingGroupPanel(group, ctx) {
   var panelKey = 'pricing:' + group.modelKey
-  var isCollapsed = Boolean(ctx.collapse[panelKey])
-  var rows = (group.rows || []).map(function (row) {
-    return pricingRowElement(row, ctx)
+  var collapsed = !ctx.collapse[panelKey]
+  var rows = (Array.isArray(group.rows) ? group.rows : []).map(function (row) {
+    return pricingOfferRow(group, row, ctx)
   })
   return h(
     'div',
-    { className: 'table-wrap', key: group.modelKey },
-    h(
-      'div',
-      { className: 'group-head' },
-      h(
-        'button',
-        {
-          type: 'button',
-          className: 'ghost tiny',
-          title: isCollapsed ? '展开' : '折叠',
-          onClick: function () {
-            ctx.toggle(panelKey)
-          },
-        },
-        isCollapsed ? '▸' : '▾',
-      ),
-      h('span', { className: 'model mono' }, group.modelKey),
-      group.spreadPct === null || group.spreadPct === undefined
-        ? null
-        : h('span', { className: 'spread' }, '价差 ' + group.spreadPct + '%'),
-      h(
-        'span',
-        { className: 'count' },
-        (group.providerCount || 0) + ' 个站 · ' + (group.rows || []).length + ' 条供给',
-      ),
-    ),
-    isCollapsed
+    { className: 'pricing-group', key: group.modelKey },
+    pricingModelHead(group, ctx),
+    collapsed
       ? null
       : h(
-          'table',
-          { className: 'pricing-table' },
-          h(
-            'thead',
-            null,
-            h(
-              'tr',
-              null,
-              h('th', null, '站点'),
-              h('th', null, '上游模型名'),
-              h('th', { className: 'num' }, '缓存'),
-              h('th', null, '分组'),
-              h('th', null, '模式'),
-              h('th', { className: 'num' }, '输入价'),
-              h('th', { className: 'num' }, '输出价'),
-              h('th', null, '币种 / 单位'),
-              h('th', { className: 'num' }, '倍率'),
-              h('th', { className: 'num' }, '首字'),
-              h(
-                'th',
-                { className: 'num' },
-                '综合成本',
-                h('div', { className: 'sub' }, pricingSym(ctx.settings) + '/M · 按次行 /次'),
-              ),
-              h('th', { className: 'num' }, '价差'),
-            ),
-          ),
-          h('tbody', null, rows),
+          'div',
+          { className: 'pricing-offers' },
+          h(Table, {
+            heads: [
+              '站点',
+              '分组',
+              { label: '基准', num: true },
+              '计价',
+              { label: '倍率', num: true },
+              { label: '输入价', num: true },
+              { label: '输出价', num: true },
+              '单位',
+              { label: '有效成本', num: true },
+              { label: '官方折扣', num: true },
+              { label: '价差', num: true },
+            ],
+            rows: rows,
+            scroll: true,
+            className: 'pricing-table',
+          }),
         ),
   )
 }
-
 /** 还没定价的供给：新用户进来不能是空白，否则没有入口填价。 */
 function pricingUnpricedBlock(unpriced, ctx) {
   if (!unpriced.length) return null
@@ -667,6 +779,13 @@ function PricesView(props) {
   var dupPair = React.useState(null)
   var dupFor = dupPair[0]
   var setDupFor = dupPair[1]
+  // 失败回滚用：改一次值就重挂一遍输入框，让用户看到的是「已保存的值」而不是刚敲的。
+  var revPair = React.useState(0)
+  var rev = revPair[0]
+  var setRev = revPair[1]
+  var bump = React.useCallback(function () {
+    setRev(function (n) { return n + 1 })
+  }, [])
 
   var visibleGroups = React.useMemo(
     function () {
@@ -681,9 +800,9 @@ function PricesView(props) {
 
   var ctx = React.useMemo(
     function () {
-      return { settings: settings, scores: scores, nameMap: nameMap, freeMap: freeMap, collapse: collapse, toggle: toggle, benchmarks: benchmarks, busy: busy, setBusy: setBusy, setMsg: setMsg, reload: props.onReload, dupFor: dupFor, setDupFor: setDupFor }
+      return { settings: settings, scores: scores, nameMap: nameMap, freeMap: freeMap, collapse: collapse, toggle: toggle, benchmarks: benchmarks, busy: busy, setBusy: setBusy, setMsg: setMsg, reload: props.onReload, dupFor: dupFor, setDupFor: setDupFor, rev: rev, bump: bump }
     },
-    [settings, scores, nameMap, freeMap, collapse, toggle, benchmarks, busy, dupFor],
+    [settings, scores, nameMap, freeMap, collapse, toggle, benchmarks, busy, dupFor, rev, bump],
   )
 
   var panels = React.useMemo(

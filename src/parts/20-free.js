@@ -87,12 +87,22 @@
       return { quota: q, gate: null }
     }
 
-    /** 首字母色块：颜色由名字哈希决定，同一个平台每次渲染颜色都一样。 */
+    /** 首字母色块：正常态一律中性色（颜色只在异常时上色，所以这里不做哈希配色）。 */
     function freeAvatar(label) {
-      var text = (String(label || '?').trim() || '?')
-      var hash = 0
-      for (var i = 0; i < text.length; i += 1) hash = (hash * 31 + text.charCodeAt(i)) % 360
-      var style = { width: '34px', height: '34px', borderRadius: '9px', flex: 'none', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '15px', fontWeight: 600, color: '#fff', background: 'hsl(' + hash + ' 46% 45%)' }
+      var text = String(label || '?').trim() || '?'
+      var style = {
+        width: '34px',
+        height: '34px',
+        borderRadius: 'var(--radius-sm)',
+        flex: 'none',
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+        fontSize: 'var(--fs-4)',
+        fontWeight: 600,
+        color: 'var(--muted)',
+        background: 'var(--hover)',
+      }
       return h('span', { style: style }, text.charAt(0).toUpperCase())
     }
 
@@ -207,12 +217,10 @@
           ' 时才会用到。'),
       )
     }
-
-    // ── 中转站侧（free-relay.js）──────────────────────────────────
+    // ── 中转站侧：一行一个免费模型，先说能不能用、为什么 ────────────
     function FreeRelayPane(props) {
       var relay = Array.isArray(props.relay) ? props.relay : []
       var providers = Array.isArray(props.providers) ? props.providers : []
-      var crossPane = props.crossPane || 'remaining'
       var notify = props.notify || function () {}
       var reload = props.reload || function () {}
 
@@ -252,7 +260,8 @@
             var daysLeft = Object.prototype.hasOwnProperty.call(offer, 'daysLeft')
               ? offer.daysLeft
               : gate ? null : freeDaysLeft(judged.quota, now)
-            return { offer: offer, score: score, quota: judged.quota, gate: gate, daysLeft: daysLeft }
+            var quota = freeReadQuota(offer && offer.freeQuota) || judged.quota
+            return { offer: offer, score: score, quota: quota, gate: gate, daysLeft: daysLeft }
           })
           function ttft(row) { return row.score && typeof row.score.ttftMs === 'number' ? row.score.ttftMs : Infinity }
           function byTtft(a, b) { return ttft(a) - ttft(b) }
@@ -264,35 +273,27 @@
           }
           var usable = rows.filter(function (r) { return !r.gate })
           var blocked = rows.filter(function (r) { return r.gate })
-          // relay 偏好下不重排：用户选了「中转站优先」，同栏内就按导入顺序来
-          var ordered = crossPane === 'relay' ? usable.concat(blocked) : usable.sort(byDaysLeft).concat(blocked)
-          function avgOf(pick) {
-            var values = rows.map(pick).filter(function (v) { return typeof v === 'number' })
-            return values.length ? values.reduce(function (s, v) { return s + v }, 0) / values.length : null
-          }
           return {
             names: names,
-            ordered: ordered,
+            ordered: usable.sort(byDaysLeft).concat(blocked),
             usableCount: usable.length,
-            total: rows.length,
-            avgFp: avgOf(function (r) { return r.score && r.score.fingerprintRate }),
-            avgTtft: avgOf(function (r) { return r.score && r.score.ttftMs }),
+            blockedCount: blocked.length,
             longest: usable.reduce(function (best, r) {
               return r.daysLeft !== null && (best === null || r.daysLeft > best) ? r.daysLeft : best
             }, null),
           }
         },
-        [relay, providers, crossPane],
+        [relay, providers],
       )
 
       if (!relay.length) {
         return h(
           'div',
           { className: 'empty' },
-          h('h3', null, '还没有免费模型'),
-          h('p', null, '免费池只收「实际价为 0」的模型。分组名叫「免费」但价格没填的，不算——空不等于 0。'),
-          h('p', { className: 'hint', style: { margin: '0 0 14px' } },
-            '去「比价」页把它的输入/输出价填 0，或直接点「标为免费」；也可以先「导入倍率」，实际价算下来是 0 的会自动进来。'),
+          h('h3', null, '免费池现在是空的'),
+          h('p', null, '只收「实际价为 0」的供给——分组名叫「免费」但价格没填的不算，空不等于 0。'),
+          h('p', { className: 'hint', style: { margin: '0 0 16px' } },
+            '去「比价」页把它的输入/输出价填 0；或者先「导入倍率」，算下来是 0 的会自动进来。'),
           h('div', { style: { display: 'flex', gap: '8px', justifyContent: 'center' } },
             h('button', { type: 'button', className: 'primary', onClick: function () { if (props.onGoTab) props.onGoTab('pricing') } }, '去比价页标免费'),
             h('button', { type: 'button', className: 'ghost', onClick: function () { if (props.onGoTab) props.onGoTab('monitor') } }, '去站点导入倍率')),
@@ -309,18 +310,16 @@
         var fp = typeof score.fingerprintRate === 'number' ? Math.round(score.fingerprintRate * 100) + '%' : '—'
         var ttft = typeof score.ttftMs === 'number' ? Math.round(score.ttftMs) + 'ms' : '—'
         var group = offer.group
-          ? h('span', { className: 'gtag vchip-free' }, offer.group)
+          ? h('span', { className: 'badge vchip-free' }, offer.group)
           : h('span', { style: { color: 'var(--faint)' } }, '默认')
-        var status = row.gate
-          ? h(Badge, { tone: 'warn', title: row.gate.why || row.gate.label }, row.gate.label)
-          : h(Badge, { tone: 'ok' }, '可用')
+
         var quotaNode
         if (!row.quota) {
-          quotaNode = h('div', { className: 'quota' },
-            h('span', { className: 'quota-text', title: '未设置配额' }, '—'),
+          quotaNode = h('span', { className: 'free-row-quota' },
+            h('span', { className: 'quota-text', title: '未设置配额上限' }, '不限量'),
             h('input', {
               type: 'number', min: 0, defaultValue: '', key: offer.id + ':q:none',
-              disabled: false, title: '设置配额上限（清空=不设限）', style: { width: '70px' },
+              title: '设置配额上限（清空 = 不设限）', style: { width: '64px' },
               onBlur: function (event) { commitQuota(offer, event) },
             }))
         } else {
@@ -328,41 +327,55 @@
           var ratio = q.limit > 0 ? Math.min(1, q.used / q.limit) : 1
           // 快用完是黄，用满是灰：进度条承担「还能不能继续用」的判断
           var fillCls = ratio >= 1 ? ' empty' : ratio >= 0.8 ? ' warn' : ''
-          var title = (q.window === 'month' ? '每月重置' : '每天重置') + (q.resetAt ? ' · ' + freeReset(q.resetAt) : '')
-          quotaNode = h('div', { className: 'quota' },
-            h('div', { className: 'quota-track' },
-              h('div', { className: 'quota-fill' + fillCls, style: { width: Math.round(ratio * 100) + '%' } })),
-            h('span', { className: 'quota-text', title: title }, freeQty(q.used) + '/' + freeQty(q.limit) + ' ' + FREE_UNIT[q.unit]),
+          var qtitle = (q.window === 'month' ? '每月重置' : '每天重置') + (q.resetAt ? ' · ' + freeReset(q.resetAt) : '')
+          quotaNode = h('span', { className: 'free-row-quota' },
+            h('span', { className: 'quota-track' },
+              h('span', { className: 'quota-fill' + fillCls, style: { width: Math.round(ratio * 100) + '%' } })),
+            h('span', { className: 'quota-text', title: qtitle }, freeQty(q.used) + '/' + freeQty(q.limit) + ' ' + FREE_UNIT[q.unit]),
             h('input', {
               type: 'number', min: 0, defaultValue: String(q.limit), key: offer.id + ':q:' + q.limit,
-              title: '改上限；清空 = 取消配额', style: { width: '70px' },
+              title: '改上限；清空 = 取消配额', style: { width: '64px' },
               onBlur: function (event) { commitQuota(offer, event) },
             }))
         }
-        return {
-          cells: [
-            { cls: 'mono', node: offer.upstreamName || '—' },
-            model.names[offer.providerId] || '—',
-            group,
-            quotaNode,
-            { cls: 'mono', node: fp },
-            { cls: 'mono', node: ttft },
-            status,
-          ],
-        }
+
+        // 不可用的行必须有原因，且原因保持单行（靠 title 看全文）
+        var reason = row.gate ? row.gate.why || row.gate.label : '探针正常，未记到限流/额度问题'
+        return h(
+          'div',
+          { key: offer.id, className: 'free-row' + (row.gate ? ' is-blocked' : '') },
+          h(
+            'span',
+            { className: 'free-row-main' },
+            h('b', { className: 'mono', title: offer.upstreamName || '' }, offer.upstreamName || '—'),
+            h('span', { className: 'free-row-where' }, model.names[offer.providerId] || '—', group),
+          ),
+          quotaNode,
+          h('span', { className: 'free-row-probe', title: '探针实测：指纹一致率 / 首字' }, '指纹 ' + fp + ' · ' + ttft),
+          h(
+            'span',
+            { className: 'free-row-status' },
+            row.gate ? h(Badge, { tone: 'warn', title: reason }, row.gate.label) : h(Badge, { tone: 'ok' }, '可用'),
+            h('span', { className: 'free-row-reason', title: reason }, reason),
+          ),
+        )
       })
 
-      return h('div', null,
-        h('div', { className: 'stats' },
-          freeStat('可用供给', model.usableCount + '/' + model.total, '条'),
-          freeStat('平均指纹', model.avgFp === null ? '—' : Math.round(model.avgFp * 100), model.avgFp === null ? '' : '%'),
-          freeStat('平均首字', model.avgTtft === null ? '—' : Math.round(model.avgTtft), model.avgTtft === null ? '' : 'ms'),
-          freeStat('预计撑最久', longestText, model.longest === null ? '' : '天')),
-        h(Table, { heads: ['模型', '站点', '分组', '配额', '指纹', '首字', '状态'], rows: rows, scroll: true }),
+      return h(
+        'div',
+        { className: 'free-list' },
+        h(
+          'div',
+          { className: 'free-list-head' },
+          h('span', null, model.usableCount + ' 个可用 / ' + model.blockedCount + ' 个不可用'),
+          h('span', { className: 'grow' }),
+          h('span', { className: 'hint' }, '预计最久还能撑 ' + longestText + (longestText === '—' ? '' : ' 天')),
+        ),
+        rows,
         h('p', { className: 'hint', style: { marginTop: '10px' } },
-          '免费模型是探针最有价值的场景：没人会白送，最常见的偷工方式是拿小模型冒充大模型。指纹不到 100% 的那几行值得点开看看。'))
+          '免费模型是探针最有价值的场景：没人会白送，最常见的偷工方式是拿小模型冒充大模型。指纹不到 100% 的那几行值得盯一眼。'),
+      )
     }
-
     // ── 平台侧（free-platform.js）────────────────────────────────
     /** 手动建一个平台：字段与网页版一致，但「保存」要 POST /api/free/platforms（未开放）。 */
     /** 手动平台表单：Electron 没有 prompt，字段用受控组件（label 必填，额度可空）。 */
@@ -394,9 +407,9 @@
 
       return h('div', { className: 'form-card' },
         h('h3', { style: { margin: '0 0 4px' } }, '添加一个平台'),
-        h('p', { className: 'hint', style: { margin: '0 0 14px' } },
+        h('p', { className: 'hint', style: { margin: '0 0 16px' } },
           '只记额度也能用：能算「还能撑几天」、到期前提醒你。自动读取模型目录要等连接器。'),
-        h('div', { className: 'inline-form', style: { flexWrap: 'wrap', gap: '12px' } },
+        h('div', { className: 'inline-form', style: { flexWrap: 'wrap', gap: '8px' } },
           h('label', { className: 'field-inline' }, '名称',
             h('input', { type: 'text', placeholder: 'Trae', value: label, autoFocus: true, disabled: busy, style: { width: '130px' }, onChange: function (event) { setLabel(event.target.value) } })),
           h('label', { className: 'field-inline' }, '额度上限',
@@ -770,7 +783,7 @@
 
         return h('div', { className: 'card', key: platform.id || platform.connectorId },
           h('div', { className: 'card-head' },
-            h('div', { style: { display: 'flex', alignItems: 'center', gap: '10px', minWidth: 0 } },
+            h('div', { style: { display: 'flex', alignItems: 'center', gap: '8px', minWidth: 0 } },
               freeAvatar(name),
               h('div', { style: { minWidth: 0 } },
                 h('h3', { style: { display: 'flex', alignItems: 'center' } }, name, dot, beta),
@@ -810,7 +823,7 @@
           h('b', null, '平台积分仅用于展示余额'),
           h('span', { className: 'desc', style: { display: 'block', marginTop: '2px' } },
             '各平台对第三方调用检测严格（反代/客户端识别），为避免账号风控，「把平台额度接入网关代发对话」已暂停开发。这里的积分只能看、不能通过网关消耗；要在客户端用，请去对应平台自己的入口。')),
-        h('div', { className: 'toolbar', style: { margin: '0 0 10px' } },
+        h('div', { className: 'toolbar', style: { margin: '0 0 8px' } },
           h('span', { className: 'hint', style: { margin: 0 } }, '额度是平台给的总量，用完自己更新；想自动读就点「连接」。'),
           h('span', { className: 'grow' }),
           h('button', { type: 'button', className: 'ghost tiny', disabled: busy, onClick: onToggleForm }, '手动添加')),
@@ -879,6 +892,7 @@
       )
     }
 
+    /** 免费页：池子状态 + 一行一个模型；平台积分（账号/签到）收进折叠区，需要时才展开。 */
     function FreeView(props) {
       var env = freeEnv(props)
       var pool = env.state.freePool || {}
@@ -886,37 +900,63 @@
       var platforms = Array.isArray(pool.platforms) ? pool.platforms : []
       var accounts = Array.isArray(pool.accounts) ? pool.accounts : []
       var presets = (env.state.catalog && Array.isArray(env.state.catalog.platforms) && env.state.catalog.platforms) || []
-      var panePair = React.useState('relay')
-      var pane = panePair[0]
-      var setPane = panePair[1]
-      var formPair = React.useState(false)
-      var formOpen = formPair[0]
-      var setFormOpen = formPair[1]
       var msgPair = React.useState(null)
       var msg = msgPair[0]
       var setMsg = msgPair[1]
+      var formPair = React.useState(false)
+      var formOpen = formPair[0]
+      var setFormOpen = formPair[1]
 
-      function segButton(id, label, count) {
-        return h('button', { type: 'button', className: pane === id ? 'active' : undefined, onClick: function () { setPane(id) } },
-          label, h('span', { className: 'seg-count' }, count))
-      }
+      // 与列表同口径：服务端给了 gate 就用它的，没给就在本地判一次
+      var usable = 0
+      var blocked = 0
+      relay.forEach(function (offer) {
+        var judged = freeJudge(offer, offer.score || null)
+        var gate = Object.prototype.hasOwnProperty.call(offer, 'gate') ? offer.gate : judged.gate
+        if (gate) blocked += 1
+        else usable += 1
+      })
+
+      var poolText = relay.length
+        ? '免费池 ' + relay.length + ' 个模型：' + usable + ' 个现在能用' + (blocked ? '，' + blocked + ' 个有原因不能用' : '') + '。'
+        : '免费池独立于付费比价与自动选站；空表示还没有实际价为 0 的供给。'
 
       return h('section', { className: 'view' },
-        FreeNote(),
+        h('div', { className: 'view-head' },
+          h('div', null,
+            h('h2', null, '免费'),
+            h('p', { className: 'desc' }, poolText)),
+          h('div', { className: 'view-actions' }, h('button', { className: 'ghost', onClick: env.reload }, '刷新'))),
+        h('div', { className: 'stats free-stats' },
+          h(StatCard, { k: '可用', v: usable, unit: '个' }),
+          h(StatCard, { k: '不可用', v: blocked, unit: '个' }),
+          h(StatCard, { k: '平台积分', v: platforms.length, unit: '平台' }),
+          h(StatCard, { k: '账号', v: accounts.length, unit: '个' })),
         h(FreeDshSwitch, { state: env.state, api: env.api, reload: env.reload }),
         msg
           ? h('p', { className: 'msg-line ' + (msg.kind === 'err' ? 'is-err' : 'is-ok'), role: msg.kind === 'err' ? 'alert' : 'status' }, msg.text)
           : null,
-        h('div', { className: 'seg' }, segButton('relay', '中转站免费模型', relay.length), segButton('platform', '平台积分', platforms.length)),
-        h('div', { style: { marginTop: '16px' } },
-          pane === 'relay'
-            ? h(FreeRelayPane, { relay: relay, providers: env.state.providers || [], crossPane: pool.crossPane || 'remaining', notify: setMsg, reload: env.reload })
-            : h(FreePlatformPane, {
+        h('h3', { className: 'section-title' }, '免费模型'),
+        h(FreeRelayPane, {
+          relay: relay,
+          providers: env.state.providers || [],
+          notify: setMsg,
+          reload: env.reload,
+          onGoTab: props.onGoTab,
+        }),
+        platforms.length || accounts.length
+          ? h('details', { className: 'free-platforms' },
+              h('summary', null, '平台积分 · ' + platforms.length + ' 个平台 / ' + accounts.length + ' 个账号（点开管理）'),
+              h(FreePlatformPane, {
                 platforms: platforms,
                 accounts: accounts,
                 presets: presets,
                 formOpen: formOpen,
                 onToggleForm: function () { setFormOpen(!formOpen) },
                 pending: null,
-              })))
+                notify: setMsg,
+                reload: env.reload,
+              }))
+          : null,
+      )
     }
