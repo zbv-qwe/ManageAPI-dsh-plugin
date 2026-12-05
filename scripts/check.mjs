@@ -144,6 +144,50 @@ try {
   if (expectedTools.every((n) => toolNames.includes(n))) ok('注册 8 个工具', toolNames.join(', '))
   else fail('注册 8 个工具', JSON.stringify(toolNames))
 
+  // ── 工具 schema 不允许数组类型（DSH 的 plainToolSchema 只认单类型字符串）──
+  // 实测踩过：type: ['string','number'] 会让宿主直接拒收整条工具注册，
+  // 表现是 /health 的 tools.failed 里出现 4 条「type arrays are not supported」。
+  {
+    const toolSrc = await readFile(join(root, 'lib', 'tools.js'), 'utf8')
+    const arrTypes = toolSrc.match(/type:\s*\[/g) || []
+    if (arrTypes.length === 0) ok('工具 schema 里没有数组类型（宿主只认单类型）')
+    else fail('工具 schema 里没有数组类型', `发现 ${arrTypes.length} 处 type: [`)
+
+    // 每个注册出去的 definition 都过一遍：parameters 里递归不允许 type 为数组
+    const bad = []
+    const walk = (node, path) => {
+      if (!node || typeof node !== 'object') return
+      if (Array.isArray(node.type)) bad.push(path)
+      for (const [k, v] of Object.entries(node)) {
+        if (k === 'type') continue
+        walk(v, `${path}.${k}`)
+      }
+    }
+    for (const def of registered.tools) walk(def.parameters, def.name || 'tool')
+    if (bad.length === 0) ok('已注册工具的 parameters 里没有数组 type')
+    else fail('已注册工具的 parameters 里没有数组 type', JSON.stringify(bad.slice(0, 5)))
+  }
+
+  // ── health 必须能报出 llmAdapter 的真实状态（不能是 null）──
+  // 回归防护：routes.js 的解构里漏掉 llmAdapterInfo 时，`typeof` 未声明标识符
+  // 不报错而是返回 "undefined"，于是 health 永远是 null —— 看起来像「适配器没跑」，
+  // 其实是「没人把它传进去」。
+  {
+    const routesSrc = await readFile(join(root, 'lib', 'routes.js'), 'utf8')
+    const idxSrc = await readFile(join(root, 'lib', 'index.js'), 'utf8')
+    const destructured = /const \{([^}]*)\}\s*=\s*deps/.exec(routesSrc)?.[1] || ''
+    if (destructured.includes('llmAdapterInfo')) ok('routes 的解构里有 llmAdapterInfo（否则 health 恒为 null）')
+    else fail('routes 的解构里有 llmAdapterInfo', destructured.slice(0, 120))
+    if (/llmAdapterInfo:\s*\(\)\s*=>\s*adapterState/.test(idxSrc)) ok('index 把 adapterState 传给了 registerRoutes')
+    else fail('index 把 adapterState 传给了 registerRoutes', '没找到 llmAdapterInfo: () => adapterState')
+    for (const phase of ['inject-entered', 'retry-exhausted', 'registered']) {
+      if (idxSrc.includes(phase)) ok(`adapter 阶段可观测：${phase}`)
+      else fail(`adapter 阶段可观测：${phase}`, phase)
+    }
+    if (/phase:\s*'idle'/.test(idxSrc)) ok('adapterState 初始 phase=idle（区分「没跑」与「跑了失败」）')
+    else fail('adapterState 初始 phase=idle', '没找到')
+  }
+
   // 语义动作 → (method, path) 映射：必须与写白名单逐条对齐（白名单只有 fork 那一份）
   const actions = await import(pathToFileURL(join(root, 'lib', 'tool-actions.js')).href)
   const verified = actions.verifyActionMap()
