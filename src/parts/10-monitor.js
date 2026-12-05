@@ -1244,11 +1244,11 @@ function monitorSiteCard(view, ctx) {
 
   var pickPane = pane === 'pick' ? h(MonitorGroupPickPane, { providerId: id, name: name, ctx: ctx }) : null
 
-  return h('div', {
-    key: id, className: 'card prov-card' + (p.paused ? ' is-paused' : ''),
+  return h('details', {
+    key: id, className: 'prov-row' + (p.paused ? ' is-paused' : ''),
     'data-provider': id, 'data-has-token': hasToken ? '1' : '0',
   },
-    h('div', { className: 'prov-head' },
+    h('summary', { className: 'prov-head prov-row-head', title: '点一下展开这个站的分组、令牌与操作' },
       h('div', { className: 'prov-id' },
         h('span', {
           className: 'dot ' + (tokenBroken ? 'red' : hasToken ? 'green' : ''),
@@ -1263,7 +1263,13 @@ function monitorSiteCard(view, ctx) {
         freeCount > 0 ? h('span', { className: 'badge prov-free', title: '免费模型' }, Icon('gift', { size: 11 }), '免费 ' + freeCount) : null,
         p.paused ? h('span', { className: 'badge warn' }, '已暂停') : null),
       h('div', { className: 'prov-head-right' },
+        // 行内只放「一眼要看的三个数」：余额 / 已定价 / Key 数。
+        // 其余（阈值、汇率、令牌、分组倍率）在展开区里，不占这一行。
+        h('span', { className: 'prov-row-num', title: balanceTitle }, h('i', null, '余额'), h('b', null, view.cny === null ? '—' : monitorMoney(view.cny))),
+        h('span', { className: 'prov-row-num', title: '已定价 / 供给总数' }, h('i', null, '已定价'), h('b', null, view.priced, h('span', { className: 'of' }, '/ ' + view.total))),
+        h('span', { className: 'prov-row-num', title: '这个站的 Key 数量' }, h('i', null, 'Key'), h('b', null, view.credentials.length)),
         h('span', { className: 'hint', title: p.quotaUpdatedAt || '还没同步过' }, monitorAgo(p.quotaUpdatedAt) || '还没同步过'),
+        h('span', { className: 'prov-more', title: '展开：密钥、分组倍率、落价工具、登录、排序、删除' }, '⋯'),
         iconBtn('order-up', 'prov-order-up', '上移站点（保存在整站顺序里）', '↑', function () { ctx.moveProvider(id, -1) }),
         iconBtn('order-down', 'prov-order-down', '下移站点', '↓', function () { ctx.moveProvider(id, 1) }),
         iconBtn('pause', 'prov-pause', p.paused ? '恢复：重新接请求、跑探针、进比价' : '暂停：不接新请求、不探针、不进比价', monitorPauseIcon(13), function () {
@@ -1276,6 +1282,7 @@ function monitorSiteCard(view, ctx) {
             return writeOp('DELETE', '/api/providers/' + encodeURIComponent(id))
           })
         }))),
+    h('div', { className: 'prov-row-body' },
     h('div', { className: 'prov-tiles' },
       h('div', null, h('div', { className: 'k' }, '余额'), h('b', { title: balanceTitle }, view.cny === null ? '—' : monitorMoney(view.cny))),
       h('div', null, h('div', { className: 'k' }, '已定价'), h('b', null, view.priced, h('span', { className: 'of' }, '/ ' + view.total))),
@@ -1328,7 +1335,7 @@ function monitorSiteCard(view, ctx) {
     keyPane,
     ratePane,
     loginPane,
-    pickPane)
+    pickPane))
 }
 
 /**

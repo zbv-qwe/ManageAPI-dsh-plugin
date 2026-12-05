@@ -198,6 +198,39 @@ dsh plugin --profile desktop add "link:D:/AgentWorkPlace/DSH/dsh-manage-api"
 - **0.8.0** —— 网关页不再展示 API Key（`/state` 侧剥离 `gateway.keys[].key` 与 `providers[].adminToken`）；概览新增「自动 DSH」模型选择卡（写入 provider 模型列表 + 设为默认模型）。
 - **0.7.x** —— 站点页改为「真实花费」（新增 `GET /api/manage-api/monitor`）；比价页补齐「忽略模型」弹窗。
 
+## 装进 profile（本地联调）
+
+不装也能跑自检（`node scripts/check.mjs`），但要看到面板必须装进 profile：
+
+```bash
+# 1) 装成链接（不复制文件，改完源码只要重启宿主就生效）
+dsh plugin --profile desktop add "link:/绝对路径/dsh-manage-api"
+
+# 2) 重启宿主（插件在 apply 时挂载，热改 client 片段仍要重新合并 + 重启）
+#    Ctrl+C 掉当前 dsh 进程后重新 `dsh web` 即可
+```
+
+装完怎么确认装对了——看 `/api/manage-api/health`：
+
+```bash
+curl -s http://127.0.0.1:<宿主端口>/api/manage-api/health | jq '.plugin, .llmAdapter'
+```
+
+- `plugin.version`：真实版本号（apply 时从 `package.json` 现读，热重载也准）
+- `plugin.panelPages`：已实现的面板页 id 列表（overview / gateway / monitor / free / pricing / decision / probes / usage / benchmark）
+- `llmAdapter.registered`：`true` 表示 ManageAPI 已作为 llm provider 动态注册进宿主；`false` 时看 `llmAdapter.error`
+
+再看 DS Bot 设置页里是否出现 **ManageAPI** 这一段；出现即装好。
+
+**如果 4319 上没跑 daemon，又想让插件自己起一个**：默认 `autoStart: false`（只 attach 已有实例，不自己拉进程），`runtimeDir` 留空时靠 `lib/runtime.js` 按「npm 依赖 → 内嵌 runtime/ → 同仓」自动探测。本机这套不是 npm 依赖、也不在内嵌目录里，探测会返回 `null`，此时需要在你 profile 的 patch 里显式指定：
+
+```yaml
+- id: manage-api
+  config:
+    autoStart: true
+    runtimeDir: /Users/sakura/个人收藏/Agent Storage/ManageAPI/ManageAPI
+```
+
 ## 许可
 
 MIT

@@ -93,48 +93,49 @@ function OverviewSpendCard(props) {
 
 function OverviewStats(props) {
   var s = props.summary || {}
+  var usage = props.usage || {}
   var providers = Array.isArray(props.providers) ? props.providers : []
-  var settings = props.settings || {}
-  var fx = typeof monitorFx === 'function' ? monitorFx(settings) : 7.2
-  var totalCny = overviewBalanceCny(providers, fx)
-  // 顺序固定（用户 2026-11-02 指定）：站点 → 总金额 → 真实花费 → 模型供给 → 可横向比较
+  var offers = Array.isArray(props.offers) ? props.offers : []
+  var input = Number(usage.input) || 0
+  var output = Number(usage.output) || 0
+  var tokens = input + output
+  // 今日花费：站点账单口径（spendSeries 最后一点），读不到就显示「—」而不是 0
+  var spend = props.spendToday
+  // 四个数字，全是「看」的，没有按钮——要动手请去对应页
   return h(
     'div',
     { className: 'stats' },
     monitorKpiCard('ov-sites', {
       k: '站点',
-      // summary.providerCount 是「有付费供给的站」（比价汇总口径），会和站点页的
-      // 全量站点数对不上——这里一律用全部站点数（providers.length）。
       v: providers.length,
-      sub: '',
+      sub: '含只有免费模型的站',
       ic: 'servers',
       tint: 'tint-muted',
       hint: '站点总数（含只有免费模型的站）',
     }),
-    monitorKpiCard('ov-balance', {
-      k: '总金额',
-      v: totalCny === null ? '—' : monitorPriceText(totalCny),
-      sub: totalCny === null ? '还没有余额数据' : '≈ $' + monitorMoneyShort(totalCny / fx) + '（按汇率折算）',
-      ic: 'wallet',
-      tint: 'tint-accent',
-      hint: '所有站点余额折成人民币后求和（外币站按当前汇率）',
-    }),
-    h(OverviewSpendCard, { settings: settings, data: props.spendData }),
     monitorKpiCard('ov-offers', {
-      k: '模型供给',
-      v: s.offerCount === undefined ? props.offerCount : s.offerCount,
-      sub: '',
+      k: '供给',
+      v: s.offerCount === undefined ? offers.length : s.offerCount,
+      sub: '在役模型供给',
       ic: 'layers',
       tint: 'tint-accent',
-      hint: '在役模型供给条数',
+      hint: '在役模型供给条数（站点 × 模型）',
     }),
-    monitorKpiCard('ov-comparable', {
-      k: '可横向比较',
-      v: s.comparableCount === undefined ? '—' : s.comparableCount,
-      sub: '个模型',
-      ic: 'columns',
-      tint: 'tint-muted',
-      hint: '有两个及以上站点在卖、能直接比价的模型数',
+    monitorKpiCard('ov-tokens', {
+      k: '今日 token',
+      v: typeof compactNum === 'function' ? compactNum(tokens) : String(tokens),
+      sub: '输入 ' + (typeof compactNum === 'function' ? compactNum(input) : input) + ' · 输出 ' + (typeof compactNum === 'function' ? compactNum(output) : output),
+      ic: 'chart',
+      tint: 'tint-accent',
+      hint: '今天全渠道经网关的输入+输出 token（daemon 记账口径）',
+    }),
+    monitorKpiCard('ov-spend', {
+      k: '今日花费',
+      v: spend === null || spend === undefined ? '—' : '¥' + Number(spend).toFixed(2),
+      sub: spend === null || spend === undefined ? '站点账单还没拉到' : '站点账单口径',
+      ic: 'receipt',
+      tint: 'tint-warn',
+      hint: '站点自己的账单接口读到的今日扣费（不含免费池估算）',
     }),
   )
 }
@@ -374,6 +375,23 @@ function OverviewView(props) {
 
   var summary = state.summary || {}
 
+  // 今日花费：站点账单口径。取 spendSeries 里今天那一点的 cny；
+  // 今天还没有点（采集没跑）就返回 null，界面显示「—」而不是假装 0。
+  var spendToday = null
+  var series = (monitorData && monitorData.spendSeries) || []
+  var today = new Date()
+  var todayKey =
+    today.getFullYear() +
+    '-' +
+    String(today.getMonth() + 1).padStart(2, '0') +
+    '-' +
+    String(today.getDate()).padStart(2, '0')
+  for (var si = 0; si < series.length; si += 1) {
+    if (series[si] && series[si].day === todayKey && typeof series[si].cny === 'number') spendToday = series[si].cny
+  }
+
+  // 概览＝四个数字 + 一个异常区，没有操作按钮、没有图、没有表：
+  // 想动手去对应页，这一页只回答「现在整体怎么样」。
   return h(
     'div',
     null,
@@ -383,40 +401,11 @@ function OverviewView(props) {
       providerCount: providers.length,
       offerCount: offers.length,
       providers: providers,
-      settings: state.settings || {},
-      spendData: monitorData,
+      offers: offers,
+      usage: state.usage || {},
+      spendToday: spendToday,
     }),
-    h('div', { className: 'monitor-cols monitor-cols--overview' },
-      h(MonitorChartCard, {
-        data: monitorData || {},
-        days: chartDays,
-        onDays: function (next) { setChartDays(next) },
-        selected: chartSite,
-        onSelect: function (next) { setChartSite(next) },
-        settings: state.settings || {},
-      }),
-      h(MonitorFlowCard, { routing: routing })),
     h(OverviewIssues, { issues: issues }),
-    h(
-      'h3',
-      { className: 'section-title' },
-      h('span', { className: 's-icon' }, Icon('table', { size: 14 })),
-      '站点速览',
-      h(
-        'a',
-        {
-          className: 'link',
-          onClick: function () {
-            if (props.onGoTab) props.onGoTab('monitor')
-          },
-        },
-        '全部站点 →',
-      ),
-    ),
-    h(Table, {
-      heads: ['站点', { label: '长期评分', num: true }, { label: '模型', num: true }, { label: '健康供给', num: true }, { label: '余额', num: true }, { label: 'Key', num: true }],
-      rows: siteRows,
-    }),
   )
 }
 

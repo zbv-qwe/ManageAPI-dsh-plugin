@@ -125,9 +125,58 @@ function decisionRow(candidate, index, decision, ctx) {
   )
 }
 
+/**
+ * 结论优先的单行：一行一个模型，四样东西，不换行。
+ * 站点（分组做 chip）/ 价格 / 有效成本 / 状态徽章 + 一行原因。
+ * 复用网页版那套 simple-row 样式（主题里已有），不新造视觉。
+ */
+function decisionSummaryRow(decision, ctx, isCollapsed) {
+  var candidates = Array.isArray(decision.candidates) ? decision.candidates : []
+  var chosen = null
+  for (var i = 0; i < candidates.length; i += 1) {
+    if (candidates[i].offerId === decision.chosenOfferId) { chosen = candidates[i]; break }
+  }
+  var badge = chosen ? decisionStatus(chosen) : { cls: '', label: '无可用' }
+  var panelKey = 'decision:' + decision.modelKey
+  var chipClass = ''
+  if (chosen && chosen.group && typeof pricingGroupChipClass === 'function') {
+    chipClass = pricingGroupChipClass(ctx.freeMap, chosen.providerId, chosen.group)
+  }
+  return h(
+    'button',
+    {
+      type: 'button',
+      className: 'simple-row' + (isCollapsed ? '' : ' open'),
+      title: chosen ? '点一下展开这个模型的全部候选（质量/首字/排序分都在展开后）' : '这个模型当前没有可用供给',
+      onClick: function () { ctx.toggle(panelKey) },
+    },
+    h('span', { className: 'simple-caret' }, isCollapsed ? '▸' : '▾'),
+    h(
+      'span',
+      { className: 'simple-main' },
+      h('span', { className: 'simple-model mono' }, decision.modelKey),
+      h(
+        'span',
+        { className: 'simple-where' },
+        chosen ? (chosen.providerName || '—') : '没有可用供给',
+        chosen && chosen.group ? h('span', { className: 'badge ' + chipClass }, chosen.group) : null,
+      ),
+    ),
+    h('span', { className: 'simple-metric' }, h('i', null, '价格'), h('b', { className: 'num' }, chosen && chosen.price !== null && chosen.price !== undefined ? decisionPriceText(chosen.price, ctx.settings) : '—')),
+    h('span', { className: 'simple-metric' }, h('i', null, '有效成本'), h('b', { className: 'num' }, chosen && chosen.effective !== null && chosen.effective !== undefined ? decisionPriceText(chosen.effective, ctx.settings) : '—')),
+    h(
+      'span',
+      { className: 'simple-status' },
+      h('span', { className: 'badge ' + badge.cls }, badge.label),
+      h('span', { className: 'simple-reason', title: chosen && chosen.statusReason ? chosen.statusReason : '' }, chosen && chosen.statusReason ? chosen.statusReason : '准入通过'),
+    ),
+  )
+}
+
 function decisionPanel(decision, ctx) {
   var panelKey = 'decision:' + decision.modelKey
-  var isCollapsed = Boolean(ctx.collapse[panelKey])
+  // 结论优先：默认收起，只出那一行；用户点开才铺全部候选列
+  var isCollapsed = ctx.collapse[panelKey] !== 'open'
   var candidates = Array.isArray(decision.candidates) ? decision.candidates : []
   var rows = candidates.map(function (candidate, index) {
     return decisionRow(candidate, index, decision, ctx)
@@ -135,7 +184,8 @@ function decisionPanel(decision, ctx) {
   return h(
     'div',
     { className: 'table-wrap', key: decision.modelKey },
-    h(
+    decisionSummaryRow(decision, ctx, isCollapsed),
+    isCollapsed ? null : h(
       'div',
       { className: 'group-head' },
       h(
@@ -330,11 +380,12 @@ function DecisionView(props) {
     },
     [offers],
   )
+  // 结论优先档默认收起：只有显式标 'open' 才展开，所以 toggle 在 open / 无值之间切
   var toggle = React.useCallback(function (key) {
     setCollapse(function (prev) {
       var next = Object.assign({}, prev)
-      if (next[key]) delete next[key]
-      else next[key] = true
+      if (next[key] === 'open') delete next[key]
+      else next[key] = 'open'
       return next
     })
   }, [])
