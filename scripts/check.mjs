@@ -271,6 +271,56 @@ try {
     void entryById
   }
 
+  // ── 「模型服务商」列表可见性：必须调 registerConfigurableProviders ──
+  // 回归防护：只注册 adapter 时，DS Bot 的「模型服务商」列表永远看不到 ManageAPI
+  // （那个列表只遍历 configurable provider）。这条一旦被删，功能会静默消失。
+  {
+    const { declareConfigurableProvider } = await import(
+      pathToFileURL(join(root, 'lib', 'llm-adapter.js')).href
+    )
+    const idxSrc = await readFile(join(root, 'lib', 'index.js'), 'utf8')
+    if (/declareConfigurableProvider\(llm/.test(idxSrc)) ok('index 调用了 declareConfigurableProvider（与 registerAdapter 并存）')
+    else fail('index 调用了 declareConfigurableProvider', '没找到调用')
+    if (/registerAdapter\(\[config\.dshProvider\]/.test(idxSrc)) ok('registerAdapter 仍然保留（两条并存，不是替换）')
+    else fail('registerAdapter 仍然保留', '被删掉了')
+    if (/configurable:\s*false/.test(idxSrc) && /configurablePhase/.test(idxSrc)) ok('/health 能看出 configurable 是否声明成功')
+    else fail('/health 能看出 configurable 状态', 'adapterState 里没有 configurable 字段')
+
+    // 成功路径：宿主接口被调用，entry 四个字段齐全
+    const seen = []
+    const fakeOk = { registerConfigurableProviders: (entries) => { seen.push(entries); return () => {} } }
+    const r1 = declareConfigurableProvider(fakeOk, { providerId: 'dsh-manage-api', displayName: 'ManageAPI 网关' })
+    if (r1.ok) ok('声明成功返回 ok')
+    else fail('声明成功返回 ok', JSON.stringify(r1))
+    const entry = seen[0]?.[0] || {}
+    if (entry.provider === 'dsh-manage-api' && entry.displayName && entry.settingsNs === 'llm-pi-ai'
+      && Array.isArray(entry.settingsPath) && entry.settingsPath.every((x) => x !== '')) {
+      ok('entry 四个字段齐全（provider/displayName/settingsNs/settingsPath 无空段）', JSON.stringify(entry))
+    } else {
+      fail('entry 四个字段齐全', JSON.stringify(entry))
+    }
+    if (typeof r1.dispose === 'function') ok('返回 dispose 句柄（fiber 释放时撤销）')
+    else fail('返回 dispose 句柄', String(typeof r1.dispose))
+
+    // 宿主没有这个方法 → 软降级，不抛
+    const r2 = declareConfigurableProvider({}, { providerId: 'x', displayName: 'y' })
+    if (r2.ok === false && r2.reason === 'no-registerConfigurableProviders') ok('宿主没有该接口时软降级（不抛）')
+    else fail('宿主没有该接口时软降级', JSON.stringify(r2))
+
+    // 宿主抛错（例如重复声明）→ 软降级并带回原文
+    const r3 = declareConfigurableProvider(
+      { registerConfigurableProviders: () => { throw new Error('configurable provider "x" is already declared') } },
+      { providerId: 'x', displayName: 'y' },
+    )
+    if (r3.ok === false && /already declared/.test(r3.error)) ok('宿主抛错时软降级并把原文带回来')
+    else fail('宿主抛错时软降级', JSON.stringify(r3))
+
+    // 空字段在本地就挡掉（宿主的英文报错用户看不懂）
+    const r4 = declareConfigurableProvider({ registerConfigurableProviders: () => () => {} }, { providerId: '', displayName: 'y' })
+    if (r4.ok === false && r4.reason === 'invalid-entry') ok('空 provider 在本地就被挡掉')
+    else fail('空 provider 在本地就被挡掉', JSON.stringify(r4))
+  }
+
   // 语义动作 → (method, path) 映射：必须与写白名单逐条对齐（白名单只有 fork 那一份）
   const actions = await import(pathToFileURL(join(root, 'lib', 'tool-actions.js')).href)
   const verified = actions.verifyActionMap()
