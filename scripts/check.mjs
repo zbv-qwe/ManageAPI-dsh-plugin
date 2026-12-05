@@ -321,6 +321,62 @@ try {
     else fail('空 provider 在本地就被挡掉', JSON.stringify(r4))
   }
 
+  // ── profile 块初始化：「模型服务商」列表看不看得到就靠它 ──
+  // 回归防护：只声明 configurable 不写 profile 时，宿主会跳过我们（列表空着）；
+  // 而写成「每次覆盖」又会把用户改过的地址/模型顶掉。两侧都要钉住。
+  {
+    const { providerProfilePatch } = await import(pathToFileURL(join(root, 'lib', 'dsh-models.js')).href)
+    const idxSrc = await readFile(join(root, 'lib', 'index.js'), 'utf8')
+
+    // 纯函数：不存在才建，字段齐全
+    const first = providerProfilePatch({
+      currentProviders: { magpie: { api: 'anthropic-messages' } },
+      provider: 'dsh-manage-api',
+      baseURL: 'http://127.0.0.1:4319/v1',
+    })
+    if (first.changed === true) ok('profile 不存在时写入')
+    else fail('profile 不存在时写入', JSON.stringify(first))
+    const created = first.providers['dsh-manage-api'] || {}
+    const fieldsOk =
+      created.displayName && created.api === 'openai-completions' && created.baseURL === 'http://127.0.0.1:4319/v1' &&
+      created.apiKeyEnv === 'MANAGE_API_API_KEY' && Array.isArray(created.models) && created.models.length === 0
+    if (fieldsOk) ok('写入内容字段齐全（显示名/协议/地址/凭据变量/空模型表）', JSON.stringify(created))
+    else fail('写入内容字段齐全', JSON.stringify(created))
+    if (first.providers.magpie?.api === 'anthropic-messages') ok('别的 provider 一字不动（只写自己那一组）')
+    else fail('别的 provider 一字不动', JSON.stringify(first.providers))
+
+    // 幂等：已存在 → changed=false，且内容不变
+    const existing = { api: 'openai-completions', baseURL: 'http://127.0.0.1:9999/v1', models: [{ id: 'user-picked' }] }
+    const second = providerProfilePatch({
+      currentProviders: { 'dsh-manage-api': existing },
+      provider: 'dsh-manage-api',
+      baseURL: 'http://127.0.0.1:4319/v1',
+    })
+    if (second.changed === false) ok('已存在时零写入（幂等）')
+    else fail('已存在时零写入', JSON.stringify(second))
+    if (second.providers['dsh-manage-api'].baseURL === 'http://127.0.0.1:9999/v1'
+      && second.providers['dsh-manage-api'].models?.[0]?.id === 'user-picked') {
+      ok('已存在的 profile 一字不动（用户改过的地址/模型不被顶掉）')
+    } else {
+      fail('已存在的 profile 一字不动', JSON.stringify(second.providers['dsh-manage-api']))
+    }
+
+    // 接线：软降级 + 可关 + health 可观测
+    if (/autoDeclareProfile === false/.test(idxSrc)) ok('autoDeclareProfile=false 时不写（用户可关）')
+    else fail('autoDeclareProfile=false 时不写', '没找到判断')
+    if (/configEditor\.edit\(row\.entry/.test(idxSrc)) ok('走 configEditor.edit 写配置（不手改文件）')
+    else fail('走 configEditor.edit 写配置', '没找到调用')
+    if (/profileDeclared:\s*'skipped'/.test(idxSrc) && /profileDeclared:\s*'failed'/.test(idxSrc)) {
+      ok('configEditor 不可用/写入失败都会软降级并记状态')
+    } else {
+      fail('软降级记状态', '没找到 skipped/failed 分支')
+    }
+    if (/\.catch\(\(error\) => \{/.test(idxSrc) && /profileError/.test(idxSrc)) ok('写入失败只记 profileError，不抛')
+    else fail('写入失败只记 profileError', '没找到 catch')
+    if (/profileDeclared:\s*changed \? 'created' : 'exists'/.test(idxSrc)) ok('health 能区分 created / exists')
+    else fail('health 能区分 created / exists', '没找到')
+  }
+
   // 语义动作 → (method, path) 映射：必须与写白名单逐条对齐（白名单只有 fork 那一份）
   const actions = await import(pathToFileURL(join(root, 'lib', 'tool-actions.js')).href)
   const verified = actions.verifyActionMap()
