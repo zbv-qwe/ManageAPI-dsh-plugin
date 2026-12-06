@@ -135,17 +135,18 @@ try {
   if (registered.services.has("manageApi")) ok("通过 ctx.provide 暴露 manageApi")
   else fail('暴露 ctx.set(manageApi)', '没有 set')
 
-  // 工具面：3 个只读 + 6 个管理工具（含手动刷新静态块模型清单）
+  // 工具面：合并成 5 个（用户要求「乱、太多，合并，别留别名」）
   const toolNames = registered.tools.map((t) => t.name)
-  const expectedTools = [
-    'manageapi_status', 'manageapi_models', 'manageapi_usage',
-    'manageapi_sites', 'manageapi_refresh_models', 'manageapi_gateway', 'manageapi_probe', 'manageapi_pricing', 'manageapi_ignore',
-  ]
+  const expectedTools = ['manageapi_status', 'manageapi_models', 'manageapi_usage', 'manageapi_pricing', 'manageapi_admin']
+  const retiredTools = ['manageapi_sites', 'manageapi_refresh_models', 'manageapi_gateway', 'manageapi_probe', 'manageapi_ignore', 'manageapi_allow']
   if (expectedTools.every((n) => toolNames.includes(n)) && toolNames.length === expectedTools.length) {
     ok(`注册 ${expectedTools.length} 个工具`, toolNames.join(', '))
   } else {
     fail(`注册 ${expectedTools.length} 个工具`, JSON.stringify(toolNames))
   }
+  const leftovers = retiredTools.filter((n) => toolNames.includes(n))
+  if (leftovers.length === 0) ok('旧工具名一个都不留（不做别名）')
+  else fail('旧工具残留', JSON.stringify(leftovers))
 
   // ── 工具 schema 不允许数组类型（DSH 的 plainToolSchema 只认单类型字符串）──
   // 实测踩过：type: ['string','number'] 会让宿主直接拒收整条工具注册，
@@ -351,10 +352,13 @@ try {
     } else fail('声明 reasoning', JSON.stringify(think && think.reasoning))
     if (think && think.reasoning.efforts.every((e) => e.name && e.name.length > 0)) ok('每个档位都有界面名（不会只剩 id）')
     else fail('档位界面名', JSON.stringify(think && think.reasoning))
-    if (toggle && !toggle.reasoning) ok('只有 reasoning:true、没有档位 id → 不声明（不标假能力）')
-    else fail('无档位不声明', JSON.stringify(toggle))
-    if (plain && !plain.reasoning) ok('没有推理标记的模型不声明')
-    else fail('无推理标记不声明', JSON.stringify(plain))
+    // 口径变了（用户要求）：不问上游有没有，一律声明默认四档；只有用户明确「不支持推理」才不声明。
+    const toggleIds = (toggle && toggle.reasoning && toggle.reasoning.efforts || []).map((e) => e.id).join(',')
+    if (toggleIds === 'low,medium,high,max') ok('只有 reasoning:true、没给档位 → 用默认四档（保证下游能选、请求能转发）')
+    else fail('默认四档', JSON.stringify(toggleIds))
+    const plainIds = (plain && plain.reasoning && plain.reasoning.efforts || []).map((e) => e.id).join(',')
+    if (plainIds === 'low,medium,high,max') ok('完全没有推理标记的模型 → 也给默认四档（不再「没有选项」）')
+    else fail('默认四档（无标记）', JSON.stringify(plainIds))
 
     seen.length = 0
     const thinkCall = await adapter.prepareCall('manage-api-gw', 'think-model')
@@ -367,8 +371,10 @@ try {
     const plainCall = await adapter.prepareCall('manage-api-gw', 'plain-model')
     for await (const _c of plainCall.stream({ model: 'plain-model', messages: [{ role: 'user', content: 'hi' }], reasoningEffort: 'high' })) { /* 只看请求 */ }
     const plainBody = JSON.parse(seen.find((c) => c.url.endsWith('/chat/completions')).init.body)
-    if (plainBody && plainBody.reasoning_effort === undefined) ok('没声明推理的模型：即使宿主给了档位也不发（不给上游 400 的机会）')
-    else fail('不支持时不发 reasoning_effort', JSON.stringify(plainBody))
+    // 现在所有模型都声明了四档，所以「宿主给了档位就照发」是正确行为；
+    // 「不发」只发生在用户明确把该模型标成「不支持推理」时（空数组，见 describeModel 断言）。
+    if (plainBody && plainBody.reasoning_effort === 'high') ok('默认四档的模型：宿主给了 high 就原样转发（请求转发正确优先）')
+    else fail('默认四档转发', JSON.stringify(plainBody))
 
     const pure = toChatRequest({ model: 'm', messages: [], reasoningEffort: ' medium ' }, { stream: false })
     if (pure.reasoning_effort === 'medium') ok('toChatRequest 透传 reasoning_effort（去空白）')
@@ -418,8 +424,11 @@ try {
     else fail('adapter replace', '没找到')
 
     // ③ 手动刷新入口：存在、只换 models、幂等、块不存在不新建
-    if (/name: 'manageapi_refresh_models'/.test(toolsSrc)) ok('提供手动刷新入口 manageapi_refresh_models')
-    else fail('刷新入口存在', '没找到')
+    // 刷新语义并进 manageapi_models 的 refresh 参数（不再是独立工具）
+    if (/refresh: \{ type: 'boolean', description: '先重新拉一次模型清单' \}/.test(toolsSrc)
+      || (/name: 'manageapi_models'/.test(toolsSrc) && /args\.refresh === true/.test(toolsSrc))) {
+      ok('刷新入口并进 manageapi_models 的 refresh:true')
+    } else fail('刷新入口存在', '没找到 refresh 参数')
     if (/refreshModels: \(\) =>/.test(idxSrc) && /registerTools\(\{/.test(idxSrc)) ok('index 把刷新函数注入工具（getter 形式）')
     else fail('刷新函数注入工具', '没找到')
     if (/adapter\.listModels\(config\.dshProvider\)/.test(idxSrc)) ok('刷新从网关 /v1/models 取清单（与 adapter 同源）')
@@ -1436,7 +1445,8 @@ try {
         health: fixtureHealth,
         state: { ...fixtureState, state: { ...fixtureState.state, freePool: { relay: [], platforms: [], accounts: [] } } },
       })).replace(/\s+/g, ' ')
-      if (emptyFree.includes('免费池现在是空的') && emptyFree.includes('空不等于 0')) ok('免费页空态说清「为什么空」')
+      // 文案清扫后：空态只留一行，"空不等于 0" 那句口径收进 title（不再铺三行）
+      if (emptyFree.includes('免费池现在是空的') && emptyFree.includes('只收输入/输出价为 0 的模型')) ok('免费页空态一行说清「为什么空」')
       else fail('免费页空态', emptyFree.slice(0, 200))
       if (src.includes('.ma-root .simple-row{') && src.includes('.ma-root .gw-key-row{') && src.includes('.ma-root .free-list{')) {
         ok('样式收口：simple-row / gw-key / free-list 都补了主题令牌规则（此前 .simple-* 完全没有 CSS）')
@@ -3251,7 +3261,8 @@ try {
 
   /** 从源码里切出一个函数（按下一个函数的注释/定义做右界） */
   const sliceFn = (name, endMarker) => {
-    const start = monitorSrc.indexOf(`function ${name}(`)
+    let start = monitorSrc.indexOf(`async function ${name}(`)
+    if (start < 0) start = monitorSrc.indexOf(`function ${name}(`)
     const end = monitorSrc.indexOf(endMarker, start)
     return start >= 0 && end > start ? monitorSrc.slice(start, end) : ''
   }
@@ -3471,7 +3482,8 @@ try {
   const vm = await import('node:vm')
 
   const slice = (name, endMarker) => {
-    const start = monitorSrc.indexOf(`function ${name}(`)
+    let start = monitorSrc.indexOf(`async function ${name}(`)
+    if (start < 0) start = monitorSrc.indexOf(`function ${name}(`)
     const end = monitorSrc.indexOf(endMarker, start)
     return start >= 0 && end > start ? monitorSrc.slice(start, end) : ''
   }
@@ -3724,7 +3736,8 @@ try {
   const vm = await import('node:vm')
 
   const slice = (name, endMarker) => {
-    const start = monitorSrc.indexOf(`function ${name}(`)
+    let start = monitorSrc.indexOf(`async function ${name}(`)
+    if (start < 0) start = monitorSrc.indexOf(`function ${name}(`)
     const end = monitorSrc.indexOf(endMarker, start)
     return start >= 0 && end > start ? monitorSrc.slice(start, end) : ''
   }
@@ -3835,7 +3848,8 @@ try {
   const vm = await import('node:vm')
 
   const slice = (name, endMarker) => {
-    const start = monitorSrc.indexOf(`function ${name}(`)
+    let start = monitorSrc.indexOf(`async function ${name}(`)
+    if (start < 0) start = monitorSrc.indexOf(`function ${name}(`)
     const end = monitorSrc.indexOf(endMarker, start)
     return start >= 0 && end > start ? monitorSrc.slice(start, end) : ''
   }
@@ -3903,6 +3917,420 @@ try {
   } else fail('余额补提示', 'missing')
   if (/function finishLoginSuccess\([\s\S]{0,400}startBalanceSync\(/.test(monitorSrc)) ok('出口里带着余额同步（合并两条路径后没丢）')
   else fail('出口余额同步', 'missing')
+}
+
+// ── 工具面合并成 5 个：status/models/usage/pricing/admin ────────────────
+{
+  const toolsSrc = await readFile(join(root, 'lib', 'tools.js'), 'utf8')
+  const proxySrc = await readFile(join(root, 'lib', 'write-proxy.js'), 'utf8')
+  const vm = await import('node:vm')
+
+  const slice = (name, endMarker) => {
+    let start = toolsSrc.indexOf(`async function ${name}(`)
+    if (start < 0) start = toolsSrc.indexOf(`function ${name}(`)
+    const end = toolsSrc.indexOf(endMarker, start)
+    return start >= 0 && end > start ? toolsSrc.slice(start, end) : ''
+  }
+
+  // b. admin 的 action 列表齐全（写进 description，AI 才能选对）
+  const wanted = ['allow', 'allow_add', 'allow_remove', 'allow_reset', 'ignore', 'unignore', 'gateway_on', 'gateway_off', 'pause_site', 'resume_site', 'probe']
+  const adminDesc = toolsSrc.slice(toolsSrc.indexOf("name: 'manageapi_admin'"), toolsSrc.indexOf("name: 'manageapi_admin'") + 1600)
+  const missingActions = wanted.filter((a) => adminDesc.indexOf(a) < 0 && toolsSrc.indexOf(`action === '${a}'`) < 0)
+  if (missingActions.length === 0) ok('manageapi_admin 的 11 个 action 都在（含 allow/ignore/gateway/pause/probe）')
+  else fail('admin action', JSON.stringify(missingActions))
+
+  // 通配函数单独可测：* 任意串、其余字面量、大小写不敏感
+  {
+    const fnStart = toolsSrc.indexOf('function globMatch(')
+    const fnEnd = toolsSrc.indexOf('  /** 站点解析', fnStart)
+    const fnSrc = fnStart >= 0 && fnEnd > fnStart ? toolsSrc.slice(fnStart, fnEnd) : ''
+    if (!fnSrc) fail('globMatch 存在', '没找到')
+    else {
+      const sandbox = {}
+      vm.createContext(sandbox)
+      vm.runInContext(fnSrc, sandbox)
+      const M = sandbox.globMatch
+      const cases = [
+        ['qwen*', 'qwen-2.5-max', true],
+        ['qwen*', 'deepseek-4.1-flash', false],
+        ['*-preview', 'kimi-k3-preview', true],
+        ['*-preview', 'kimi-k3', false],
+        ['K3', 'k3', true],
+        ['k3', 'k3', true],
+        ['k3', 'k3-preview', false],
+      ]
+      const bad = cases.filter(([p, t, want]) => M(p, t) !== want)
+      if (bad.length === 0) ok('通配只认 *、大小写不敏感、纯字面量要全等')
+      else fail('通配匹配', JSON.stringify(bad))
+    }
+  }
+
+  /** 造 admin 沙箱：可控制 state / 收集写请求 */
+  const adminRun = async ({ state, args }) => {
+    const writes = []
+    const sandbox = {
+      port: 4399,
+      log: () => {},
+      budget: { absorbUsage: () => {}, snapshot: () => ({}) },
+      streamStats: new Map(),
+      refreshModels: null,
+      readState: async () => state,
+      runWrite: async ({ method, path, payload }) => { writes.push({ method, path, payload }); return { applied: true } },
+      doAction: async (action, opts) => { writes.push({ action, payload: (opts && opts.payload) || {}, params: (opts && opts.params) || {} }); return { ok: true } },
+      resolveAction: () => ({ ok: true, method: 'PATCH', path: '/api/x' }),
+    }
+    const fnSrc = [
+      slice('normalizeModels', '  function globMatch('),
+      (() => {
+        const a = toolsSrc.indexOf('function globMatch(')
+        const b = toolsSrc.indexOf('  /** 站点解析', a)
+        return a >= 0 && b > a ? toolsSrc.slice(a, b) : ''
+      })(),
+      slice('resolveSite', '  /**'),
+      slice('allowTool', '  async function ignoreTool('),
+      slice('ignoreTool', '  async function adminTool('),
+      slice('adminTool', '  // 写操作唯一出口'),
+    ].join('\n')
+    vm.createContext(sandbox)
+    vm.runInContext(fnSrc, sandbox)
+    const result = await sandbox.adminTool(args)
+    return { result, writes }
+  }
+
+  const baseState = {
+    providers: [
+      { id: 'p1', name: '秋', offers: [{ modelKey: 'k3' }] },
+      { id: 'p2', name: '北辰', offers: [{ modelKey: 'deepseek-4.1-flash' }] },
+      { id: 'p3', name: '北辰备用', offers: [] },
+    ],
+    ranked: [{ modelKey: 'k3' }, { modelKey: 'qwen-2.5-max' }, { modelKey: 'qwen-3-turbo' }, { modelKey: 'glm-5.4' }],
+    settings: { ignoredModels: [], gateway: { expose: { mode: 'custom', rules: [{ type: 'model', modelKey: 'k3' }] } } },
+  }
+
+  // g. 缺 confirm 一律不发请求（挑几个写 action 逐个验）
+  {
+    const actions = ['allow', 'allow_reset', 'ignore', 'gateway_on', 'gateway_off', 'pause_site', 'resume_site', 'probe']
+    const leaked = []
+    for (const action of actions) {
+      const run = await adminRun({ state: baseState, args: { action, models: ['k3'], site: '秋' } })
+      if (run.writes.length > 0) leaked.push(action)
+    }
+    if (leaked.length === 0) ok('所有写 action 缺 confirm 时一个请求都不发')
+    else fail('confirm 闸门', JSON.stringify(leaked))
+  }
+
+  // a. allow / allow_reset 的 body
+  {
+    const allow = await adminRun({ state: baseState, args: { action: 'allow', models: ['k3', 'glm-5.4'], confirm: true } })
+    const w = allow.writes[0] || {}
+    if (w.method === 'PUT' && w.path === '/api/gateway/expose' && w.payload && w.payload.mode === 'custom'
+      && w.payload.rules.length === 2 && w.payload.rules[0].type === 'model') {
+      ok('allow → PUT /api/gateway/expose {mode:custom, rules:[{type:model,...}]}')
+    } else fail('allow body', JSON.stringify(allow.writes))
+
+    const reset = await adminRun({ state: baseState, args: { action: 'allow_reset', confirm: true } })
+    const r = reset.writes[0] || {}
+    if (r.payload && r.payload.mode === 'all' && r.payload.rules.length === 0) ok('allow_reset → {mode:all, rules:[]}')
+    else fail('allow_reset body', JSON.stringify(reset.writes))
+  }
+
+  // c. ignore 批量 + 通配：qwen* 命中 2 个真实模型 → 发 2 次
+  {
+    const run = await adminRun({ state: baseState, args: { action: 'ignore', models: ['qwen*'], confirm: true } })
+    const patchCalls = run.writes.filter((w) => w.action === 'settings.patch')
+    if (patchCalls.length === 2) ok('ignore models:["qwen*"] → 通配命中 2 个模型、发 2 次请求')
+    else fail('通配批量', JSON.stringify(run.writes))
+    const last = patchCalls[patchCalls.length - 1]
+    if (last && Array.isArray(last.payload.ignoredModels) && last.payload.ignoredModels.includes('qwen-3-turbo')) {
+      ok('批量结果真的写进了 ignoredModels')
+    } else fail('忽略落库', JSON.stringify(last))
+
+    const noHit = await adminRun({ state: baseState, args: { action: 'ignore', models: ['zzz*'], confirm: true } })
+    if (noHit.writes.length === 0 && noHit.result && noHit.result.status === 404) ok('通配没命中 → 不发请求并报错')
+    else fail('通配空命中', JSON.stringify(noHit))
+  }
+
+  // d. pause_site：多个命中不写、唯一命中才写
+  {
+    const multi = await adminRun({ state: baseState, args: { action: 'pause_site', site: '北辰', confirm: true } })
+    if (multi.writes.length === 0 && /匹配到 2 个/.test(String(multi.result.error))) ok('site 子串命中多个 → 不写、报「匹配到 N 个」')
+    else fail('多命中', JSON.stringify(multi))
+
+    const one = await adminRun({ state: baseState, args: { action: 'pause_site', site: '秋', confirm: true } })
+    const w = one.writes[0] || {}
+    if (one.writes.length === 1 && w.action === 'provider.update' && w.params.id === 'p1' && w.payload.paused === true) {
+      ok('site 唯一命中 → PATCH 该站点 paused:true')
+    } else fail('唯一命中', JSON.stringify(one.writes))
+  }
+
+  // e. models 的 onlyAllowed：只返回被放行的
+  {
+    const run = await (async () => {
+      const calls = []
+      const sandbox = {
+        port: 4399,
+        log: () => {},
+        budget: { absorbUsage: () => {}, snapshot: () => ({}) },
+        streamStats: new Map(),
+        refreshModels: null,
+        readState: async () => ({
+          providers: baseState.providers,
+          ranked: [
+            { modelKey: 'k3', providerCount: 1, rows: [] },
+            { modelKey: 'glm-5.4', providerCount: 1, rows: [] },
+          ],
+          settings: { ignoredModels: ['glm-5.4'], gateway: { expose: { mode: 'custom', rules: [{ type: 'model', modelKey: 'k3' }] } } },
+        }),
+      }
+      // modelsTool 依赖 providerNames，一起装进沙箱
+      const namesFn = (() => {
+        const a = toolsSrc.indexOf('function providerNames(')
+        const b = toolsSrc.indexOf('  async function statusTool(', a)
+        return a >= 0 && b > a ? toolsSrc.slice(a, b) : ''
+      })()
+      const numHelper = (() => {
+        const a = toolsSrc.indexOf('const n = (value) =>')
+        const b = toolsSrc.indexOf('const money = (value) =>', a)
+        return a >= 0 && b > a ? toolsSrc.slice(a, b) : ''
+      })()
+      const fnSrc = numHelper + namesFn + slice('modelsTool', '  function renderModels(')
+      vm.createContext(sandbox)
+      vm.runInContext(fnSrc, sandbox)
+      return { out: await sandbox.modelsTool({ onlyAllowed: true }), calls }
+    })()
+    const models = (run.out.models || []).map((m) => m.model)
+    if (models.length === 1 && models[0] === 'k3' && run.out.models[0].allowed === true) {
+      ok('manageapi_models onlyAllowed:true → 只回被放行的模型（并带 allowed 标记）')
+    } else fail('onlyAllowed', JSON.stringify(run.out))
+  }
+
+  // f. status what:gateway：有 Key 数量、绝无明文
+  {
+    const sandbox = {
+      port: 4399,
+      log: () => {},
+      budget: { absorbUsage: () => {}, snapshot: () => ({ configured: false }) },
+      streamStats: new Map(),
+      readState: async () => ({
+        providers: [],
+        gateway: { enabled: true, keys: [{ id: 'k1', name: '主Key', enabled: true, key: 'sk-should-never-appear', hash: 'abc' }] },
+        settings: { gateway: { expose: { mode: 'custom', rules: [{ type: 'model', modelKey: 'k3' }] } } },
+      }),
+    }
+    const fnSrc = slice('statusSection', '  function renderStatus(')
+    vm.createContext(sandbox)
+    vm.runInContext(fnSrc, sandbox)
+    const out = await sandbox.statusSection('gateway')
+    const text = JSON.stringify(out)
+    if (out.keyCount === 1 && out.expose.allowedModelCount === 1 && text.indexOf('sk-should-never-appear') < 0 && text.indexOf('"hash"') < 0) {
+      ok('status what:gateway 回 Key 数量与放行数，且不含任何明文')
+    } else fail('gateway 明文', text.slice(0, 200))
+  }
+
+  // 写代理：expose / 忽略名单 / 网关开关 / 站点暂停 / 探针 五条路由都要放行
+  {
+    const need = [
+      ['PUT', '/api/gateway/expose'],
+      ['PATCH', '/api/settings'],
+      ['PATCH', '/api/gateway'],
+      ['PATCH', '/api/providers'],
+      ['POST', '/api/probes/run'],
+    ]
+    // 白名单写成正则字面量（/^\/api\/gateway\/expose$/），去转义后再查路径，别被 \/ 绊住
+    const proxyFlat = proxySrc.replace(/\\\//g, '/')
+    const missing = need.filter(([method, path]) => !(proxyFlat.indexOf(`method: '${method}'`) >= 0 && proxyFlat.indexOf(path) >= 0))
+    if (missing.length === 0) ok('写代理放行 admin 用到的 5 条路由')
+    else fail('写代理路由', JSON.stringify(missing))
+  }
+}
+
+// ── 适配器：默认四档推理 + 上下文不编造（用户「不该让我逐个调」）─────────
+{
+  const adapterSrc = await readFile(join(root, 'lib', 'llm-adapter.js'), 'utf8')
+  const adapterMod = await import(join(root, 'lib', 'llm-adapter.js'))
+
+  // a. 默认四档：顺序固定 low,medium,high,max（静态钉住常量，行为由下面的 rowFacts + 既有 listModels 断言覆盖）
+  const def = (/const DEFAULT_EFFORTS = Object\.freeze\(\[([^\]]+)\]\)/.exec(adapterSrc) || [])[1] || ''
+  const defIds = def.split(',').map((x) => x.trim().replace(/['"]/g, '')).filter(Boolean)
+  if (defIds.join(',') === 'low,medium,high,max') ok('默认档位是四档 low/medium/high/max（顺序固定）')
+  else fail('默认四档', defIds.join(','))
+
+  // describeModel：网关给的就用网关的；明确不支持才不声明；其余走默认
+  if (/Array\.isArray\(rawEfforts\) && rawEfforts\.length > 0 \? rawEfforts : DEFAULT_EFFORTS/.test(adapterSrc)) {
+    ok('describeModel：网关给了确切档位就用网关那份，否则用默认四档')
+  } else fail('档位优先级', 'missing')
+  if (/explicitOff = extra\.reasoning === false \|\| \(Array\.isArray\(rawEfforts\) && rawEfforts\.length === 0\)/.test(adapterSrc)) {
+    ok('明确「不支持推理」（reasoning:false / 空数组）时不声明 reasoning')
+  } else fail('显式关闭', 'missing')
+
+  // d. 上下文与最大输出：只有真值才写，绝不填 128K
+  if (/if \(Number\.isInteger\(extra\.contextWindow\) && extra\.contextWindow > 0\)/.test(adapterSrc)
+    && /if \(Number\.isInteger\(extra\.maxTokens\) && extra\.maxTokens > 0\)/.test(adapterSrc)
+    && !adapterSrc.split('\n').some((line) => {
+      const t = line.trim()
+      if (t.startsWith('*') || t.startsWith('//') || t.startsWith('/*')) return false   // 注释里提旧行为没问题
+      return /131072|128000|16384/.test(t)
+    })) {
+    ok('上下文/最大输出只写真值；代码里没有 131072/128000 这种编造的数字（注释除外）')
+  } else fail('假值检查', '发现硬编码或写法变了')
+
+  // e. rowFacts 是真实导出函数：三种情况要分清（真跑）
+  if (typeof adapterMod.rowFacts !== 'function') fail('rowFacts 可导入', '不是导出')
+  else {
+    const said = adapterMod.rowFacts({ reasoning: false })
+    const silent = adapterMod.rowFacts({})
+    const withIds = adapterMod.rowFacts({ reasoning: true, reasoning_efforts: ['low', 'high'] })
+    const withEmpty = adapterMod.rowFacts({ reasoning_efforts: [] })
+    if (said.reasoning === false && silent.reasoning === undefined) ok('rowFacts：区分「明确 false」与「没说」')
+    else fail('rowFacts 区分', JSON.stringify({ said, silent }))
+    if (JSON.stringify(withIds.reasoningEfforts) === '["low","high"]') ok('rowFacts：网关给了确切档位就原样带出')
+    else fail('rowFacts 档位', JSON.stringify(withIds))
+    if (Array.isArray(withEmpty.reasoningEfforts) && withEmpty.reasoningEfforts.length === 0) ok('rowFacts：空数组原样保留（= 明确不支持）')
+    else fail('rowFacts 空数组', JSON.stringify(withEmpty))
+  }
+
+  // 有真值时原样写入（静态：取的是 extra 的值，不是常量）
+  if (/model\.context = \{ contextWindow: extra\.contextWindow \}/.test(adapterSrc) && /model\.defaultMaxTokens = extra\.maxTokens/.test(adapterSrc)) {
+    ok('有真值时原样写入 context / defaultMaxTokens（不是写死值）')
+  } else fail('真值写入', 'missing')
+
+  // 宿主限制写进注释（防止后人再试图「让那页能点」）
+  if (/settingsNs=manage-api/.test(adapterSrc) && /灰色不可编辑/.test(adapterSrc)) ok('注释里写清宿主限制（那页永远灰，改能力去我们面板）')
+  else fail('宿主限制注释', 'missing')
+}
+
+// ── 决策页次行：速度/用量压进每行下方（用户「决策页太乱」）────────────────
+{
+  const decisionSrc = await readFile(join(root, 'src', 'parts', '60-decision.js'), 'utf8')
+  const vm = await import('node:vm')
+
+  const slice = (name, endMarker) => {
+    const start = decisionSrc.indexOf(`function ${name}(`)
+    const end = decisionSrc.indexOf(endMarker, start)
+    return start >= 0 && end > start ? decisionSrc.slice(start, end) : ''
+  }
+
+  const fnSrc = slice('decisionMsText', '/** 数量 → 人话') + slice('decisionTokensText', '/**\n * 次行文案') + slice('decisionSublineText', '/**\n * 结论优先的单行')
+  const sandbox = {}
+  vm.createContext(sandbox)
+  vm.runInContext(fnSrc, sandbox)
+
+  // ③ 格式化：ms↔s、万进位（真跑）
+  const msCases = [[830, '830ms'], [1234, '1.2s'], [0, '0ms'], [null, ''], [undefined, '']]
+  const msBad = msCases.filter(([input, want]) => sandbox.decisionMsText(input) !== want)
+  if (msBad.length === 0) ok('格式：<1000 用 ms、≥1000 用 s（一位小数）')
+  else fail('ms 格式', JSON.stringify(msBad.map(([i]) => [i, sandbox.decisionMsText(i)])))
+
+  const tkCases = [[3400, '3400'], [34000, '3.4万'], [10000, '1万'], [1234567, '123万'], [null, '']]
+  const tkBad = tkCases.filter(([input, want]) => sandbox.decisionTokensText(input) !== want)
+  if (tkBad.length === 0) ok('格式：<1万写原数、≥1万用「万」')
+  else fail('token 格式', JSON.stringify(tkBad.map(([i]) => [i, sandbox.decisionTokensText(i)])))
+
+  // ① 完整次行文案与 ② 三处降级（真跑）
+  const full = sandbox.decisionSublineText({ ttftMs: 1234, genMs: 5300, tokens: 34000, deltaPct: 38 })
+  if (full === '首字 1.2s · 生成 5.3s · 今日 3.4万 token · 比第 2 名便宜 38%') ok('完整次行等于设计那句')
+  else fail('次行文案', full)
+
+  const noSpeed = sandbox.decisionSublineText({ ttftMs: null, genMs: null, tokens: null, deltaPct: null })
+  if (noSpeed === '首字 未测') ok('没速度 → 「首字 未测」，用量与差价整段不写')
+  else fail('无速度降级', noSpeed)
+
+  const noTokens = sandbox.decisionSublineText({ ttftMs: 900, genMs: null, tokens: null, deltaPct: null })
+  if (noTokens.indexOf('今日') < 0 && noTokens.indexOf('未测') < 0) ok('没用量 → 不写「今日 … token」那一段')
+  else fail('无用量降级', noTokens)
+
+  const single = sandbox.decisionSublineText({ ttftMs: 900, genMs: null, tokens: 100, deltaPct: null })
+  if (single.indexOf('便宜') < 0) ok('只有一个供给 → 差价比整段不写')
+  else fail('差价降级', single)
+
+  // ① 次行单行省略 + title；④ 原因正文截断、全文进 title
+  // 字号/行高交给已有的 .cell-subline 类（插件禁止内联字号），这里只钉「单行省略」
+  if (/className: 'simple-sub cell-subline'/.test(decisionSrc) && /textOverflow: 'ellipsis'/.test(decisionSrc)
+    && /whiteSpace: 'nowrap'/.test(decisionSrc) && /flex: '0 0 100%'/.test(decisionSrc)) {
+    ok('次行是整行单行省略（复用已有小字类，不内联字号）')
+  } else fail('次行样式', 'missing')
+  if (/title: subline/.test(decisionSrc)) ok('次行的 title 放全文（省略后悬停可看）')
+  else fail('次行 title', 'missing')
+  if (/reasonShort = reasonFull\.length > 40 \? reasonFull\.slice\(0, 40\)/.test(decisionSrc) && /title: reasonFull/.test(decisionSrc)) {
+    ok('原因正文截断到 40 字、全文进 title（原来占正文太乱）')
+  } else fail('原因截断', 'missing')
+
+  // ⑤ 渲染时不许逐行发请求：决策页 IO 只在 effect/回调里
+  const summaryBody = slice('decisionSummaryRow', 'function decisionPanel(')
+  if (summaryBody.indexOf('fetchJson(') < 0 && summaryBody.indexOf('writeOp(') < 0 && summaryBody.indexOf('api(') < 0) {
+    ok('单行渲染函数体内没有任何请求（数据全来自已有的 state）')
+  } else fail('逐行请求', '渲染里出现了请求调用')
+  if (/usageByModel: \(state\.usage && state\.usage\.byModel\) \|\| \{\}/.test(decisionSrc)) {
+    ok('用量索引来自 state.usage.byModel（一次读取，整页共用）')
+  } else fail('用量来源', 'missing')
+}
+
+// ── 文案清扫：不留「解释我们为什么这么设计」的大段说明 ─────────────────
+{
+  const parts = ['05-overview.js', '10-monitor.js', '20-free.js', '30-gateway.js', '40-benchmark.js', '50-pricing.js', '60-decision.js', '70-probes.js', '80-usage.js']
+  const sources = {}
+  for (const name of parts) sources[name] = await readFile(join(root, 'src', 'parts', name), 'utf8')
+
+  // ① 正文里不存在超长的说明性句子常量（阈值 120 字；允许 title 里的操作指引）
+  {
+    const tooLong = []
+    for (const name of parts) {
+      const src = sources[name]
+      const re = /'([^'\\\n]{120,})'/g
+      let m
+      while ((m = re.exec(src))) {
+        const text = m[1]
+        if (!/[\u4e00-\u9fa5]/.test(text)) continue
+        if (!/[，。；]/.test(text)) continue
+        // 允许：title 里的操作指引（以 title: 或 title= 开头的那一行）
+        const lineStart = src.lastIndexOf('\n', m.start) + 1
+        const line = src.slice(lineStart, m.end)
+        if (/title\s*:/.test(line)) continue
+        tooLong.push(`${name}:${text.slice(0, 24)}…(${text.length}字)`)
+      }
+    }
+    if (tooLong.length === 0) ok('正文里没有超过 120 字的说明段落（长的都收进 title 了）')
+    else fail('超长说明段落', JSON.stringify(tooLong))
+  }
+
+  // ② 「正式版 vs 临时版」那种整块说明：插件里已经不存在（那句话本来只在网页版）
+  {
+    const hits = []
+    for (const name of parts) {
+      if (/正式版|临时版|开发版|预发布/.test(sources[name])) hits.push(name)
+    }
+    if (hits.length === 0) ok('插件里没有「正式版/临时版」整块说明（版本说明不占正文）')
+    else fail('版本说明块', JSON.stringify(hits))
+  }
+
+  // ③ 空状态最多一行：免费池与网关两处
+  {
+    const free = sources['20-free.js']
+    const freeEmptyAt = free.indexOf("className: 'empty' },\n          h('h3', null, '免费池现在是空的')")
+    if (freeEmptyAt >= 0) {
+      const seg = free.slice(freeEmptyAt, freeEmptyAt + 600)
+      const pCount = (seg.match(/h\('p'/g) || []).length
+      if (pCount <= 1) ok('免费池空态只有一行说明（不再三行铺陈）')
+      else fail('空态行数', 'p 还有 ' + pCount + ' 个')
+    } else fail('免费池空态定位', '没找到')
+
+    const gw = sources['30-gateway.js']
+    if (/h\('div', \{ className: 'empty' \}, '还没有请求经过网关'\)/.test(gw)) {
+      ok('网关「最近请求」空态只有一句话（导览式第二行已删）')
+    } else fail('网关空态', '还是多行')
+  }
+
+  // ④ locale 三份 key 齐全（清扫不能只在中文里改）
+  {
+    const load = async (name) => JSON.parse(await readFile(join(root, 'locale', name), 'utf8'))
+    const zh = await load('zh.json')
+    const zhCN = await load('zh-CN.json')
+    const en = await load('en.json')
+    const keysOf = (obj) => Object.keys(obj).map((k) => String(k)).sort().join(',')
+    const same = keysOf(zh) === keysOf(zhCN) && keysOf(zh) === keysOf(en)
+    if (same) ok('locale 三份（zh / zh-CN / en）key 一致，没有漏改某一语言')
+    else fail('locale 一致性', JSON.stringify({ zh: keysOf(zh), zhCN: keysOf(zhCN), en: keysOf(en) }))
+  }
 }
 
 // ── 结果 ────────────────────────────────────────────────────────────

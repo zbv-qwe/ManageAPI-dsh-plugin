@@ -237,6 +237,43 @@ function decisionRow(candidate, index, decision, ctx) {
   )
 }
 
+/** 毫秒 → 人话：<1000 用 ms，≥1000 用 s（一位小数）。没有数就空串（调用方决定写「未测」）。 */
+function decisionMsText(value) {
+  if (value === null || value === undefined || value === '') return ''
+  var ms = Number(value)
+  if (!Number.isFinite(ms) || ms < 0) return ''
+  return ms < 1000 ? Math.round(ms) + 'ms' : (ms / 1000).toFixed(1) + 's'
+}
+
+/** 数量 → 人话：<1万写原数，≥1万用「万」（一位小数，整万不带 .0）。 */
+function decisionTokensText(value) {
+  if (value === null || value === undefined || value === '') return ''
+  var num = Number(value)
+  if (!Number.isFinite(num) || num < 0) return ''
+  if (num >= 10000) {
+    var w = num / 10000
+    return (w >= 100 ? String(Math.round(w)) : w.toFixed(1).replace(/\.0$/, '')) + '万'
+  }
+  return String(Math.round(num))
+}
+
+/**
+ * 次行文案：`首字 1.2s · 生成 5.3s · 今日 3.4万 token · 比第 2 名便宜 38%`。
+ * 缺数据不编：没速度写「未测」；没用量、只有一个供给时那两段整段不写。
+ */
+function decisionSublineText(parts) {
+  var src = parts || {}
+  var out = []
+  out.push('首字 ' + (src.ttftMs === null || src.ttftMs === undefined ? '未测' : (decisionMsText(src.ttftMs) || '未测')))
+  var gen = decisionMsText(src.genMs)
+  if (gen) out.push('生成 ' + gen)
+  if (src.tokens !== null && src.tokens !== undefined) out.push('今日 ' + decisionTokensText(src.tokens) + ' token')
+  if (src.deltaPct !== null && src.deltaPct !== undefined && Number.isFinite(Number(src.deltaPct))) {
+    out.push('比第 2 名便宜 ' + Math.round(Number(src.deltaPct)) + '%')
+  }
+  return out.join(' · ')
+}
+
 /**
  * 结论优先的单行：一行一个模型，四样东西，不换行。
  * 站点（分组做 chip）/ 价格 / 有效成本 / 状态徽章 + 一行原因。
@@ -259,11 +296,35 @@ function decisionSummaryRow(decision, ctx, isCollapsed) {
   if (chosen && chosen.group && typeof pricingGroupChipClass === 'function') {
     chipClass = pricingGroupChipClass(ctx.freeMap, chosen.providerId, chosen.group)
   }
+  var reasonFull = decisionReasonText(reasonCandidate) || ''
+  var reasonShort = reasonFull.length > 40 ? reasonFull.slice(0, 40) + '…' : reasonFull
+  // 次行数据全部来自已有的 state（usage.byModel / candidate.ttftMs），**不新增任何请求**
+  var usageRow = (ctx.usageByModel && ctx.usageByModel[decision.modelKey]) || null
+  var ttftMs = chosen && chosen.ttftMs !== null && chosen.ttftMs !== undefined
+    ? chosen.ttftMs
+    : (usageRow && usageRow.avgTtftMs !== null && usageRow.avgTtftMs !== undefined ? usageRow.avgTtftMs : null)
+  var genMs = usageRow && usageRow.avgLatencyMs && usageRow.avgTtftMs
+    ? Math.max(0, Number(usageRow.avgLatencyMs) - Number(usageRow.avgTtftMs))
+    : null
+  var tokensToday = usageRow
+    ? (usageRow.tokens !== undefined && usageRow.tokens !== null
+      ? usageRow.tokens
+      : (Number(usageRow.input) || 0) + (Number(usageRow.output) || 0) + (Number(usageRow.cached) || 0))
+    : null
+  var priceList = candidates
+    .map(function (c) { return c && c.price !== null && c.price !== undefined ? Number(c.price) : null })
+    .filter(function (v) { return v !== null && Number.isFinite(v) })
+    .sort(function (a, b) { return a - b })
+  var deltaPct = priceList.length >= 2 && priceList[0] > 0
+    ? ((priceList[1] - priceList[0]) / priceList[1]) * 100
+    : null
+  var subline = decisionSublineText({ ttftMs: ttftMs, genMs: genMs, tokens: tokensToday, deltaPct: deltaPct })
   return h(
     'button',
     {
       type: 'button',
       className: 'simple-row' + (isCollapsed ? '' : ' open'),
+      style: { flexWrap: 'wrap' },
       title: chosen ? '点一下展开这个模型的全部候选（质量/首字/排序分都在展开后）' : '这个模型当前没有可用供给',
       onClick: function () { ctx.toggle(panelKey) },
     },
@@ -292,8 +353,14 @@ function decisionSummaryRow(decision, ctx, isCollapsed) {
       'span',
       { className: 'simple-status' },
       h('span', { className: 'badge ' + badge.cls }, badge.label),
-      h('span', { className: 'simple-reason', title: decisionReasonText(reasonCandidate) || '' }, decisionReasonText(reasonCandidate) || (chosen ? '准入通过' : '没有可用供给')),
+      h('span', { className: 'simple-reason', title: reasonFull }, reasonShort || (chosen ? '准入通过' : '没有可用供给')),
     ),
+    // 次行固定 16px、单行省略，title 放全文——不加列、不横向滚动
+    h('span', {
+      className: 'simple-sub cell-subline',
+      style: { flex: '0 0 100%', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' },
+      title: subline,
+    }, subline),
   )
 }
 
@@ -618,6 +685,8 @@ function DecisionView(props) {
     function () {
       return {
         settings: settings, collapse: collapse, toggle: toggle, freeMap: freeMap, busy: busy,
+        // 模型维度的今日用量与延迟：只读 state 里已有的一份，绝不为某一行单独发请求
+        usageByModel: (state.usage && state.usage.byModel) || {},
         move: moveCandidate, reset: saveOrder,
         offersById: offersById, priceEdit: priceEdit, setPriceEdit: setPriceEdit, savePrice: savePrice,
         setPendingPrice: function (patch) { pendingPriceRef.current = Object.assign({}, pendingPriceRef.current || {}, patch || {}) },

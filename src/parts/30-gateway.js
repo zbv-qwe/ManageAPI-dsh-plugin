@@ -1553,7 +1553,7 @@
 
       var logTable = logRows.length
         ? h(Table, { heads: logHeads, rows: logRows, scroll: true })
-        : h('div', { className: 'empty' }, '还没有请求经过网关', h('span', { className: 'hint' }, '通过 DSH 或别的客户端调用 ManageAPI 后，这里会按请求列出选站过程。'))
+        : h('div', { className: 'empty' }, '还没有请求经过网关')
 
       var logBlock = h('div', { className: 'table-wrap' },
         h('h3', { className: 'section-title' }, '最近请求'),
