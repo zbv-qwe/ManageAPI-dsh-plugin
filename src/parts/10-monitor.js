@@ -2053,6 +2053,58 @@ function MonitorLoginForm(props) {
     }
   }, [])
 
+  // 自动登录（后台真实 Chrome）：首选方式，Turnstile 由浏览器自己过
+  var bLoginBusyPair = React.useState(false)
+  var bLoginBusy = bLoginBusyPair[0]
+  var setBLoginBusy = bLoginBusyPair[1]
+  var bLoginMsgPair = React.useState('')
+  var bLoginMsg = bLoginMsgPair[0]
+  var setBLoginMsg = bLoginMsgPair[1]
+  var bLoginPhasePair = React.useState('')
+  var bLoginPhase = bLoginPhasePair[0]
+  var setBLoginPhase = bLoginPhasePair[1]
+
+  function doBrowserLogin() {
+    if (bLoginBusy) return
+    setBLoginBusy(true)
+    setBLoginPhase('running')
+    setBLoginMsg('后台浏览器登录中…（要等站点的人机验证自己过，通常十几秒）')
+    fetchJson('write', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      timeoutMs: 120000,
+      body: JSON.stringify({ method: 'POST', path: '/api/providers/' + encodeURIComponent(providerId) + '/browser-login', payload: {} }),
+    }).then(function (res) {
+      setBLoginBusy(false)
+      var body = (res && res.body) || {}
+      var out = (body.summary && body.summary.browserLogin) || body || {}
+      var phase = out.phase || (res && res.ok ? '' : 'failed')
+      if (res && res.ok && phase === 'captured') {
+        setBLoginPhase('captured')
+        var exp = out.expiresAt || (out.chain && out.chain.expiresAt) || null
+        setBLoginMsg('已自动登录并导入' + (exp ? '（到期 ' + monitorStamp(exp) + '）' : '') + (out.chain && out.chain.method ? '；续期链：' + monitorRenewMethodLabel(out.chain.method) : ''))
+        if (typeof ctx.reload === 'function') ctx.reload()
+        return
+      }
+      if (res && res.ok && phase === 'needs-manual') {
+        setBLoginPhase('needs-manual')
+        setBLoginMsg('浏览器没能自动过验证，请点旁边的「打开站点完成验证并自动导入」手动过一次')
+        return
+      }
+      if (res && res.status === 404) {
+        setBLoginPhase('failed')
+        setBLoginMsg('升级网关后可用（当前网关还没有 browser-login 接口）')
+        return
+      }
+      setBLoginPhase('failed')
+      setBLoginMsg('自动登录失败：' + ((out.error || out.reason) || (res && res.error) || '未知原因'))
+    }).catch(function (error) {
+      setBLoginBusy(false)
+      setBLoginPhase('failed')
+      setBLoginMsg('自动登录失败：' + (error && error.message ? error.message : String(error || '未知错误')))
+    })
+  }
+
   function startCapture() {
     if (captureBusy) return
     setCaptureBusy(true)
@@ -2222,7 +2274,14 @@ function MonitorLoginForm(props) {
   var captureBlock = h('div', { className: 'capture-row' },
     h('button', {
       type: 'button',
-      className: 'ghost',
+      className: 'primary',
+      disabled: bLoginBusy,
+      title: '后台起一个看不到的 Chrome 自动登录：Turnstile 由浏览器自己过，读到令牌就导入并跑续期链（最多等 120 秒）',
+      onClick: doBrowserLogin,
+    }, bLoginBusy ? '后台浏览器登录中…' : '自动登录（后台浏览器）'),
+    h('button', {
+      type: 'button',
+      className: 'ghost' + (bLoginPhase === 'needs-manual' ? ' is-highlight' : ''),
       disabled: captureBusy,
       title: '用系统浏览器打开该站登录页；你在里面完成人机验证后，这里每 2 秒读一次 Chrome 登录态，读到有效令牌就自动导入',
       onClick: startCapture,
@@ -2232,6 +2291,10 @@ function MonitorLoginForm(props) {
     capturePhase === 'timeout' || capturePhase === 'captured'
       ? h('span', { className: 'hint', style: { margin: 0, color: capturePhase === 'captured' ? 'var(--accent)' : 'var(--danger)' } }, captureMsg)
       : null)
+
+  var browserLoginMsg = bLoginMsg
+    ? h('p', { className: 'hint', style: { margin: '4px 0 0', color: bLoginPhase === 'captured' ? 'var(--accent)' : bLoginPhase === 'running' ? 'var(--muted)' : 'var(--danger)' } }, bLoginMsg)
+    : null
 
   // ── 少见：导入登录响应 / 长期令牌，默认收起 ──
   var importDetails = h('details', { className: 'login-more', open: importOpen, onToggle: function (event) { setImportOpen(event.target.open) } },
@@ -2263,6 +2326,7 @@ function MonitorLoginForm(props) {
   return h('div', { className: 'prov-detail', 'data-pane': 'login' },
     accountBlock,
     captureBlock,
+    browserLoginMsg,
     h('div', { className: 'login-more-wrap' }, importDetails, longDetails))
 }
 

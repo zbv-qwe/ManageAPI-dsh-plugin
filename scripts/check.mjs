@@ -2361,6 +2361,56 @@ try {
       fail('capture reason / 立即同步', String(err && err.message ? err.message : err))
     }
 
+    // ── 自动登录（后台浏览器 / browser-login）：四态 + 按钮恢复 + 404 提示 ──
+    try {
+      const monSrc = await readFile(join(root, 'src', 'parts', '10-monitor.js'), 'utf8')
+      const pkg = await readFile(join(root, 'lib', 'client.js'), 'utf8')
+      const { resolveWrite, summarizeWrite } = await import(pathToFileURL(join(root, 'lib', 'write-proxy.js')).href)
+
+      const rule = resolveWrite('POST', '/api/providers/p_1/browser-login')
+      if (rule && rule.name === '后台浏览器登录') ok('白名单放行 POST /api/providers/:id/browser-login')
+      else fail('白名单 browser-login', JSON.stringify(rule))
+
+      const cap = summarizeWrite({ ok: true, phase: 'captured', expiresAt: '2026-12-20T00:00:00Z', chain: { final: 'renewed', method: 'login' } }, {}, '/api/providers/p_1/browser-login')
+      if (cap.browserLogin && cap.browserLogin.phase === 'captured' && cap.browserLogin.expiresAt && cap.browserLogin.chain.method === 'login') {
+        ok('自动登录结果回传面板（phase / expiresAt / chain）')
+      } else fail('自动登录回传', JSON.stringify(cap))
+      const nm = summarizeWrite({ ok: true, phase: 'needs-manual', reason: 'turnstile-timeout' }, {}, '/api/providers/p_1/browser-login')
+      if (nm.browserLogin && nm.browserLogin.phase === 'needs-manual' && nm.browserLogin.reason === 'turnstile-timeout') ok('needs-manual 带原因回传')
+      else fail('needs-manual 回传', JSON.stringify(nm))
+
+      if (/timeoutMs: 120000/.test(monSrc)) ok('自动登录请求超时 120s（等 Turnstile 够用）')
+      else fail('自动登录超时', 'missing 120000')
+      const phaseChecks = [
+        ['captured', /phase === 'captured'/],
+        ['needs-manual', /setBLoginPhase\('needs-manual'\)/],
+        ['failed', /setBLoginPhase\('failed'\)/],
+      ]
+      const missingPhase = phaseChecks.filter(([, re]) => !re.test(monSrc)).map(([n]) => n)
+      if (!missingPhase.length) ok('自动登录三态都处理（captured / needs-manual / failed）', 'captured / needs-manual / failed')
+      else fail('自动登录三态', JSON.stringify(missingPhase))
+      if (/res\.status === 404/.test(monSrc) && /升级网关后可用/.test(monSrc)) ok('后端未升级（404）时提示「升级网关后可用」，不卡住')
+      else fail('404 提示', 'missing')
+      const restoreCount = (monSrc.match(/setBLoginBusy\(false\)/g) || []).length
+      if (/if \(bLoginBusy\) return[\s\S]{0,200}setBLoginBusy\(true\)/.test(monSrc) && restoreCount >= 2) {
+        ok('自动登录：一进来就置忙，成功/失败/异常三条路径都恢复按钮', restoreCount + ' 处恢复')
+      } else fail('按钮恢复', 'missing setBLoginBusy(false) 分支')
+      if (/自动登录（后台浏览器）/.test(monSrc) && /后台浏览器登录中…/.test(monSrc)) ok('按钮两态文案：自动登录（后台浏览器） / 后台浏览器登录中…')
+      else fail('按钮文案', 'missing')
+      if (/bLoginPhase === 'needs-manual' \? ' is-highlight'/.test(monSrc) && /\.is-highlight\{/.test(pkg)) {
+        ok('needs-manual 时把「打开站点完成验证」按钮高亮（有对应 CSS）')
+      } else fail('needs-manual 高亮', 'missing class or css')
+
+      const loginText = textOf(internals.MonitorLoginForm({ providerId: 'p1', provider: { id: 'p1' }, ctx: { reload() {}, togglePane() {}, notify() {} }, tab: 'account' })).replace(/\s+/g, ' ')
+      if (loginText.includes('自动登录（后台浏览器）') && loginText.indexOf('自动登录（后台浏览器）') < loginText.indexOf('打开站点完成验证并自动导入')) {
+        ok('登录窗格：「自动登录（后台浏览器）」排在「打开站点完成验证」之前（首选）')
+      } else fail('自动登录按钮位置', loginText.slice(0, 200))
+      if (pkg.includes('自动登录（后台浏览器）') && pkg.includes('browser-login')) ok('包内已含自动登录按钮与端点字符串')
+      else fail('包内自动登录字符串', 'missing')
+    } catch (err) {
+      fail('自动登录（后台浏览器）', String(err && err.message ? err.message : err))
+    }
+
     // ── 全局样式收口：内联字号/圆角/间距不再写死，颜色走令牌 ──
     try {
       const parts = ['05-overview.js', '10-monitor.js', '20-free.js', '30-gateway.js', '40-benchmark.js', '50-pricing.js', '60-decision.js', '70-probes.js', '80-usage.js']
