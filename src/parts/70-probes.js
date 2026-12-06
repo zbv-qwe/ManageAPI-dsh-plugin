@@ -239,7 +239,7 @@ function probesListRows(offers, nameMap, freeMap, ctx) {
       },
         h('span', { className: 'probe-row-main' },
           h('b', { className: 'mono' }, offer.upstreamName || '—'),
-          offer.group ? h('span', { className: 'badge ' + probesChip(freeMap, offer.providerId, offer.group) }, offer.group) : null),
+          offer.group ? h('span', { className: 'badge ' + probesChip(freeMap, offer.providerId, offer.group), title: groupChipTitle(offer, '') }, groupLabelOf(offer, '')) : null),
         h('span', { className: 'probe-row-site' }, nameMap[offer.providerId] || '—'),
         h('span', { className: 'probe-row-status' },
           score && score.blocked ? h(Badge, { tone: 'warn' }, probesBlockedLabel(score.blocked)) : h(Badge, { tone: status.cls }, status.label),

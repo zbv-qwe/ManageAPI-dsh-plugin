@@ -1409,6 +1409,20 @@ try {
       })).replace(/\s+/g, ' ')
       if (priceEditorText.includes('保存') && priceEditorText.includes('取消')) ok('行内改价编辑器有保存/取消')
       else fail('改价编辑器', priceEditorText.slice(0, 120))
+      // 分组别名：真渲染一次展开态，确认 chip 显示的是别名（不是原件 group）
+      const aliasPanel = internals.decisionPanel(
+        decFixture.state.decisions[0],
+        {
+          settings: decFixture.state.settings, collapse: { 'decision:m1': 'open' }, toggle() {}, freeMap: {}, busy: '',
+          move() {}, reset() {},
+          offers: decFixture.state.offers.map((o) => (o.id === 'o2' ? { ...o, groupAlias: '主力渠道' } : o)),
+          offersById: { o1: decFixture.state.offers[0], o2: decFixture.state.offers[1] },
+          priceEdit: '', setPriceEdit() {}, savePrice() {}, setPendingPrice() {}, getPendingPrice() { return {} }, resetPendingPrice() {},
+        },
+      )
+      const aliasText = textOf(aliasPanel).replace(/\s+/g, ' ')
+      if (aliasText.includes('主力渠道')) ok('决策页 chip 真渲染出本地别名（原件 group 只在 title 里）')
+      else fail('决策页别名渲染', aliasText.slice(0, 300))
       if (src.includes("writeOp('PATCH', '/api/offers/'")) ok('改价仍走写通道 PATCH /api/offers/:id（能力没丢）')
       else fail('改价写通道', 'missing PATCH offers')
     } catch (err) {
@@ -4197,6 +4211,83 @@ try {
   // 宿主限制写进注释（防止后人再试图「让那页能点」）
   if (/settingsNs=manage-api/.test(adapterSrc) && /灰色不可编辑/.test(adapterSrc)) ok('注释里写清宿主限制（那页永远灰，改能力去我们面板）')
   else fail('宿主限制注释', 'missing')
+}
+
+// ── 分组别名：本地改名只影响文案（用户「导入后分组名我要能自己改」）─────────
+{
+  const monitorSrc = await readFile(join(root, 'src', 'parts', '10-monitor.js'), 'utf8')
+  const vm = await import('node:vm')
+  const sliceFn = (name) => {
+    const start = monitorSrc.indexOf(`function ${name}(`)
+    if (start < 0) return ''
+    const rest = monitorSrc.slice(start)
+    const nextIdx = rest.indexOf('\nfunction ', 10)
+    return nextIdx > 0 ? rest.slice(0, nextIdx) : rest
+  }
+  const sandbox = {}
+  vm.createContext(sandbox)
+  vm.runInContext(['groupAliasOf', 'groupLabelOf', 'groupChipTitle', 'groupAliasIndex', 'groupAliasAt', 'groupAliasRequest']
+    .map(sliceFn).join('\n'), sandbox)
+
+  // ① 显示优先 groupAlias；没别名回原名；两个都空用 fallback
+  const aliasOffer = { providerId: 'p1', group: 'default', groupAlias: '主力渠道' }
+  const plainOffer = { providerId: 'p1', group: 'default', groupAlias: null }
+  const blankOffer = { providerId: 'p1', group: '', groupAlias: '   ' }
+  const labelCases = [
+    ['有别名', sandbox.groupLabelOf(aliasOffer, '默认分组'), '主力渠道'],
+    ['没别名', sandbox.groupLabelOf(plainOffer, '默认分组'), 'default'],
+    ['都空用 fallback', sandbox.groupLabelOf(blankOffer, '默认分组'), '默认分组'],
+  ]
+  const labelBad = labelCases.filter(([, got, want]) => got !== want)
+  if (labelBad.length === 0) ok('分组显示名：别名 > 站点原名 > fallback')
+  else fail('分组显示名', JSON.stringify(labelBad.map(([n, g, w]) => [n, g, w])))
+
+  // ④ 有别名时 title 写原名（别名只是文案，原名没丢）
+  if (sandbox.groupChipTitle(aliasOffer, '') === '原名：default'
+    && sandbox.groupChipTitle(plainOffer, '') === 'default') ok('有别名时 chip 的 title 显示站点原名')
+  else fail('别名 title', sandbox.groupChipTitle(aliasOffer, ''))
+
+  // providerId + 原始 group → 别名索引
+  const idx = sandbox.groupAliasIndex([aliasOffer, plainOffer])
+  if (sandbox.groupAliasAt(idx, 'p1', 'default') === '主力渠道' && sandbox.groupAliasAt(idx, 'p2', 'default') === '') {
+    ok('决策/探针行按 providerId+原始 group 取别名')
+  } else fail('别名索引', JSON.stringify(idx))
+
+  // ②③ 改名请求：路径与 body 正确；留空 / 填回原名发 null
+  const reqSet = sandbox.groupAliasRequest('p1', 'default', ' 主力渠道 ')
+  const reqClear = sandbox.groupAliasRequest('p1', 'default', '   ')
+  const reqSame = sandbox.groupAliasRequest('p1', 'default', 'default')
+  const reqOk = reqSet.method === 'PUT'
+    && reqSet.path === '/api/providers/p1/group-alias'
+    && reqSet.body.group === 'default' && reqSet.body.alias === '主力渠道'
+  if (reqOk) ok('改名走 PUT /api/providers/:id/group-alias，body {group, alias}')
+  else fail('改名请求', JSON.stringify(reqSet))
+  if (reqClear.body.alias === null && reqSame.body.alias === null) ok('留空（或填回原名）发 alias:null = 清除别名')
+  else fail('清除别名', JSON.stringify([reqClear.body, reqSame.body]))
+
+  // 名称入口只在站点卡：有「改名」输入框且提交走同一处请求拼装
+  if (/placeholder: '改名'/.test(monitorSrc) && /groupAliasRequest\(providerId, st\.name/.test(monitorSrc)) {
+    ok('站点卡分组行有改名入口，提交只走 groupAliasRequest 一处')
+  } else fail('改名入口', 'missing')
+
+  // ④ 内部键永远用原件 group：网关 expose / 比价色 / 倍率提交里都不许出现别名
+  const gatewaySrc = await readFile(join(root, 'src', 'parts', '30-gateway.js'), 'utf8')
+  const pricingSrc = await readFile(join(root, 'src', 'parts', '50-pricing.js'), 'utf8')
+  const decisionSrc2 = await readFile(join(root, 'src', 'parts', '60-decision.js'), 'utf8')
+  const internalClean = !/groupAlias/.test(gatewaySrc) && !/groupAlias/.test(pricingSrc)
+  if (internalClean) ok('网关 expose / 比价色仍只用原始 group，别名不进内部键')
+  else fail('内部键混入别名', 'groupAlias 出现在 30-gateway / 50-pricing')
+  if (/pricingGroupChipClass\(ctx\.freeMap, candidate\.providerId, candidate\.group\)/.test(decisionSrc2)) {
+    ok('决策页 chip 取色仍按原件 group，只有显示文本用别名')
+  } else fail('决策 chip 取色', 'missing')
+  if (/group-ratio', \{ group: st\.name, ratio: ratio \}/.test(monitorSrc)) ok('分组倍率提交仍发站点原名')
+  else fail('倍率提交原名', 'missing')
+
+  // ⑤ 写代理放行改名路由（不放行 = 面板点了 403）
+  const proxySrc = await readFile(join(root, 'lib', 'write-proxy.js'), 'utf8')
+  if (/分组改名', method: 'PUT', pattern: \/\^\\\/api\\\/providers\\\/\[\\w-\]\+\\\/group-alias\$\//.test(proxySrc)) {
+    ok('写代理放行 PUT /api/providers/:id/group-alias')
+  } else fail('写代理放行改名', 'missing')
 }
 
 // ── 决策页次行：速度/用量压进每行下方（用户「决策页太乱」）────────────────

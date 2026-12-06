@@ -309,7 +309,7 @@
         var fp = typeof score.fingerprintRate === 'number' ? Math.round(score.fingerprintRate * 100) + '%' : '—'
         var ttft = typeof score.ttftMs === 'number' ? Math.round(score.ttftMs) + 'ms' : '—'
         var group = offer.group
-          ? h('span', { className: 'badge vchip-free' }, offer.group)
+          ? h('span', { className: 'badge vchip-free', title: groupChipTitle(offer, '默认') }, groupLabelOf(offer, ''))
           : h('span', { style: { color: 'var(--faint)' } }, '默认')
 
         var quotaNode

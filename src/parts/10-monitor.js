@@ -29,6 +29,53 @@ function monitorNum(value) {
   return isFinite(n) ? n : null
 }
 
+/**
+ * 分组显示名：本地改名（`groupAlias`）优先，**内部键一律仍用原始 `group`**。
+ *
+ * 为什么分两个字段：分组名是站点起的（可用渠道 / 倍率名），用户想按自己的叫法看；
+ * 但判档、决策打分、Key 分组选择、expose rules 里的 group 都必须拿站点原名，
+ * 别名只影响文案。后端在 offer 上给 `groupAlias`（自定义名或 null），`group` 永远是原名。
+ */
+function groupAliasOf(offer) {
+  var alias = offer && offer.groupAlias
+  if (typeof alias !== 'string') return ''
+  alias = alias.trim()
+  return alias === '' ? '' : alias
+}
+
+/** 展示用分组名：别名 > 站点原名 > fallback。 */
+function groupLabelOf(offer, fallback) {
+  var alias = groupAliasOf(offer)
+  if (alias) return alias
+  var raw = String((offer && offer.group) || '').trim()
+  return raw === '' ? String(fallback || '') : raw
+}
+
+/** 有别名时 chip 的 title：把站点原名说出来（别名只是文案，不是数据）。 */
+function groupChipTitle(offer, fallback) {
+  var alias = groupAliasOf(offer)
+  var raw = String((offer && offer.group) || '').trim()
+  if (alias && raw) return '原名：' + raw
+  return raw || String(fallback || '')
+}
+
+/** providerId + 原始 group → 别名索引（决策/探针的行只有这两把钥匙，建一次别逐行扫）。 */
+function groupAliasIndex(offers) {
+  var map = {}
+  ;(Array.isArray(offers) ? offers : []).forEach(function (offer) {
+    if (!offer) return
+    var alias = groupAliasOf(offer)
+    if (!alias) return
+    map[String(offer.providerId) + '\u0000' + String(offer.group || '')] = alias
+  })
+  return map
+}
+
+function groupAliasAt(index, providerId, group) {
+  if (!index) return ''
+  return index[String(providerId) + '\u0000' + String(group || '')] || ''
+}
+
 function monitorTs(ts) {
   if (typeof ts === 'number') return isFinite(ts) ? ts : 0
   var t = Date.parse(String(ts || ''))
@@ -1002,11 +1049,13 @@ function monitorBuildViews(state) {
     var seen = {}
     offs.forEach(function (o) {
       if (monitorNum(o.inPrice) !== null || monitorNum(o.outPrice) !== null) priced += 1
-      var label = String(o.group || '').trim() || '默认分组'
-      if (seen[label]) return
-      seen[label] = true
+      // key 永远是站点原名（内部键），label 才是给人看的（别名优先）
+      var raw = String(o.group || '').trim() || '默认分组'
+      if (seen[raw]) return
+      seen[raw] = true
       var ratio = monitorNum(o.ratio)
-      groups.push({ key: label, label: label, ratio: ratio === null ? monitorNum(o.siteRatio) : ratio })
+      var alias = groupAliasOf(o)
+      groups.push({ key: raw, label: alias || raw, raw: raw, alias: alias, ratio: ratio === null ? monitorNum(o.siteRatio) : ratio })
     })
     groups.sort(function (a, b) { return (a.ratio || 0) - (b.ratio || 0) })
     return { provider: p, credentials: credBy[p.id] || [], priced: priced, total: offs.length, groups: groups, cny: monitorCnyOf(p, fx) }
@@ -1761,8 +1810,43 @@ function MonitorAddProvider(props) {
  * 分组倍率行：站点值 / 自定义 徽章 + 倍率输入框 + 恢复按钮。
  * 输入框失焦即 POST group-ratio（group 为空串 = 未指定分组）；恢复走 restore-ratio。
  */
+/**
+ * 分组改名的请求：**只在这里拼一次**（留空或填回原名 = null 清除别名）。
+ * 改名只改 settings.groupAliases 的显示文案，站点原名与所有内部键都不动。
+ */
+function groupAliasRequest(providerId, group, raw) {
+  var value = String(raw == null ? '' : raw).trim()
+  var alias = value === '' || value === String(group || '') ? null : value
+  return {
+    method: 'PUT',
+    path: '/api/providers/' + encodeURIComponent(providerId) + '/group-alias',
+    body: { group: group || '', alias: alias },
+  }
+}
+
 function monitorGroupRow(st, providerId, ctx) {
   var inputKey = providerId + ':gr:' + st.name + ':' + (st.uniform === '' ? '' : st.uniform)
+  // 分组别名：改的只是显示文案（settings.groupAliases），站点原名永远是 key。
+  var alias = st.alias || ''
+  var aliasKey = providerId + ':ga:' + st.name + ':' + alias
+  function commitAlias(event) {
+    var req = groupAliasRequest(providerId, st.name, event.target.value)
+    var next = req.body.alias
+    if ((next || '') === alias) return
+    alias = next || ''
+    writeOp(req.method, req.path, req.body).then(function (res) {
+      if (res && res.ok) {
+        ctx.notify(next
+          ? '已改名：' + next + '（原名 ' + (st.name || '未指定分组') + '）'
+          : '已恢复原名：' + (st.name || '未指定分组'))
+      } else {
+        var err = res && res.error
+        ctx.notify('改名失败：' + (err && typeof err === 'object' && err.message ? err.message : String(err || '未知错误')))
+      }
+      // 成功失败都重拉一次：成功要刷所有 chip，失败要把输入框打回真实值
+      if (typeof ctx.reload === 'function') ctx.reload()
+    })
+  }
   function commit(event) {
     var raw = String(event.target.value == null ? '' : event.target.value).trim()
     var ratio = raw === '' ? null : Number(raw)
@@ -1784,7 +1868,19 @@ function monitorGroupRow(st, providerId, ctx) {
     })
   }
   return h('div', { key: 'gr:' + st.name, className: 'keyrow', 'data-group-ratio': st.name },
-    h('span', { title: st.name || '默认分组' }, st.name || h('span', { style: { color: 'var(--faint)' } }, '未指定分组')),
+    h('span', { title: alias ? '原名：' + (st.name || '未指定分组') : (st.name || '默认分组') },
+      alias || st.name || h('span', { style: { color: 'var(--faint)' } }, '未指定分组'),
+      alias ? h('span', { key: 'alias', className: 'badge', title: '本地改名，原名：' + (st.name || '未指定分组') }, '改名') : null),
+    h('input', {
+      key: aliasKey,
+      type: 'text',
+      defaultValue: alias,
+      placeholder: '改名',
+      style: { width: '96px' },
+      title: '自定义这个分组的显示名；留空恢复站点原名（不动站点数据，也不影响决策用的分组键）',
+      onKeyDown: function (event) { if (event.key === 'Enter') commitAlias(event) },
+      onBlur: commitAlias,
+    }),
     h('span', { className: 'dim' }, st.count + ' 个模型'),
     h('span', { className: 'grow' }),
     st.mixed ? h('span', { style: { color: 'var(--warn)', fontSize: 'var(--fs-1)' } }, '混合') : null,
@@ -1813,6 +1909,8 @@ function MonitorGroupPickPane(props) {
   var providerId = props.providerId
   var name = props.name
   var ctx = props.ctx
+  // 这里列的是站点报上来的原始分组名；显示时套本地别名，提交给后端（apply-group）的仍是原名
+  var pickAliasIndex = groupAliasIndex(ctx.offers)
   var dataPair = React.useState(null)
   var data = dataPair[0]
   var setData = dataPair[1]
@@ -1929,7 +2027,8 @@ function MonitorGroupPickPane(props) {
                 onClick: function () { setSelected(g.name) },
               },
                 h('input', { type: 'radio', name: 'pick-group-' + providerId, checked: selected === g.name, onChange: function () { setSelected(g.name) } }),
-                h('span', null, g.name || '未指定分组'),
+                h('span', { title: groupAliasAt(pickAliasIndex, providerId, g.name) ? '原名：' + (g.name || '未指定分组') : (g.name || '未指定分组') },
+                  groupAliasAt(pickAliasIndex, providerId, g.name) || g.name || '未指定分组'),
                 g.isCurrent ? h('span', { className: 'badge ok' }, '当前') : null,
                 h('span', { className: 'grow' }),
                 h('span', { className: 'hint', style: { margin: 0 } }, (g.rate === null || g.rate === undefined ? '÷' : '×' + Number(g.rate).toFixed(2)) + ' · ' + g.modelCount + ' 个模型'))
@@ -2018,7 +2117,9 @@ function monitorSiteCard(view, ctx) {
       if (!of || of.providerId !== id) continue
       var gname = of.group || ''
       var gst = byKey[gname]
-      if (!gst) { gst = byKey[gname] = { name: gname, count: 0, ratios: {}, siteRatios: {}, custom: false } }
+      if (!gst) { gst = byKey[gname] = { name: gname, alias: '', count: 0, ratios: {}, siteRatios: {}, custom: false } }
+      var galias = groupAliasOf(of)
+      if (galias) gst.alias = galias
       gst.count += 1
       if (of.ratio !== null && of.ratio !== undefined) gst.ratios[String(of.ratio)] = true
       if (of.siteRatio !== null && of.siteRatio !== undefined) gst.siteRatios[String(of.siteRatio)] = true
@@ -2031,6 +2132,7 @@ function monitorSiteCard(view, ctx) {
         var siteKeys = Object.keys(stt.siteRatios)
         groupStats.push({
           name: stt.name,
+          alias: stt.alias,
           count: stt.count,
           uniform: ratioKeys.length === 1 ? ratioKeys[0] : '',
           mixed: ratioKeys.length > 1,

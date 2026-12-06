@@ -158,6 +158,8 @@ function decisionRow(candidate, index, decision, ctx) {
       ]
     : null
   var showUpstream = candidate.upstreamName && candidate.upstreamName !== decision.modelKey
+  // 展示用分组名：别名优先，但下面所有键（pricingGroupChipClass / 决策）仍用原件 candidate.group
+  var candidateGroupAlias = groupAliasAt(groupAliasIndex(ctx.offers), candidate.providerId, candidate.group)
   var qualitySub =
     candidate.confidence && candidate.confidence !== 'high'
       ? h('div', { className: 'sub' }, fmtInt(candidate.samples) + ' 样本')
@@ -182,9 +184,11 @@ function decisionRow(candidate, index, decision, ctx) {
         ? h(
             'span',
             {
+              key: 'g',
               className: 'badge ' + (typeof pricingGroupChipClass === 'function' ? pricingGroupChipClass(ctx.freeMap, candidate.providerId, candidate.group) : ''),
+              title: candidateGroupAlias ? '原名：' + candidate.group : candidate.group,
             },
-            candidate.group,
+            candidateGroupAlias || candidate.group,
           )
         : h('span', { style: { color: 'var(--faint)' } }, '默认'),
     ),
@@ -296,6 +300,9 @@ function decisionSummaryRow(decision, ctx, isCollapsed) {
   if (chosen && chosen.group && typeof pricingGroupChipClass === 'function') {
     chipClass = pricingGroupChipClass(ctx.freeMap, chosen.providerId, chosen.group)
   }
+  var chosenGroupAlias = chosen && chosen.group
+    ? groupAliasAt(groupAliasIndex(ctx.offers), chosen.providerId, chosen.group)
+    : ''
   var reasonFull = decisionReasonText(reasonCandidate) || ''
   var reasonShort = reasonFull.length > 40 ? reasonFull.slice(0, 40) + '…' : reasonFull
   // 次行数据全部来自已有的 state（usage.byModel / candidate.ttftMs），**不新增任何请求**
@@ -337,7 +344,9 @@ function decisionSummaryRow(decision, ctx, isCollapsed) {
         'span',
         { className: 'simple-where' },
         chosen ? (chosen.providerName || '—') : '没有可用供给',
-        chosen && chosen.group ? h('span', { className: 'badge ' + chipClass }, chosen.group) : null,
+        chosen && chosen.group
+          ? h('span', { className: 'badge ' + chipClass, title: chosenGroupAlias ? '原名：' + chosen.group : chosen.group }, chosenGroupAlias || chosen.group)
+          : null,
       ),
     ),
     h('span', { className: 'simple-metric' }, h('i', null, '价格'), h('b', { className: 'num' }, chosen && chosen.price !== null && chosen.price !== undefined ? decisionPriceText(chosen.price, ctx.settings) : '—', decisionBasisChip(chosen))),
@@ -688,13 +697,15 @@ function DecisionView(props) {
         // 模型维度的今日用量与延迟：只读 state 里已有的一份，绝不为某一行单独发请求
         usageByModel: (state.usage && state.usage.byModel) || {},
         move: moveCandidate, reset: saveOrder,
+        // 分组别名要按 providerId+原始 group 查（决策行里只有这两把钥匙），所以整份 offers 进 ctx
+        offers: offers,
         offersById: offersById, priceEdit: priceEdit, setPriceEdit: setPriceEdit, savePrice: savePrice,
         setPendingPrice: function (patch) { pendingPriceRef.current = Object.assign({}, pendingPriceRef.current || {}, patch || {}) },
         getPendingPrice: function () { return pendingPriceRef.current || {} },
         resetPendingPrice: function () { pendingPriceRef.current = {} },
       }
     },
-    [settings, collapse, toggle, freeMap, busy, offersById, priceEdit],
+    [settings, collapse, toggle, freeMap, busy, offers, offersById, priceEdit],
   )
 
   var panels = React.useMemo(
