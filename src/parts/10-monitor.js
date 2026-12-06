@@ -118,9 +118,17 @@ function monitorTokenDeadline(p, now) {
   var auto = d && typeof d.autoRenewable === 'boolean'
     ? d.autoRenewable
     : monitorTokenRenewal(p).key === 'refresh'
-  var text = auto
-    ? '访问令牌 ' + monitorStamp(iso) + ' 到期，系统会自动续期'
-    : '必须在 ' + monitorStamp(iso) + ' 前在浏览器重新登录该站（当前无法自动续期）'
+  var autoLoginInfo = p.autoLogin || {}
+  var text
+  if (auto) text = '访问令牌 ' + monitorStamp(iso) + ' 到期，系统会自动续期'
+  else if (autoLoginInfo.captchaBlocked) {
+    // 验证码站重试没用，只能靠浏览器登录态静默同步——别报成普通失败
+    text = '此站自动登录会被验证码拦（' + monitorStamp(iso) + ' 到期）——请在 Chrome 登录该站，daemon 会静默同步'
+  } else if (autoLoginInfo.canAutoLogin) {
+    text = '必须在 ' + monitorStamp(iso) + ' 前续期一次（有凭据但上次失败，可点「测试续期」再试）'
+  } else {
+    text = '必须在 ' + monitorStamp(iso) + ' 前在浏览器重新登录该站，或先填写账号密码启用自动登录'
+  }
   var level = d && d.level ? d.level : (monitorTokenExpiry(p, now).state === 'expired' ? 'urgent' : 'ok')
   return { text: text, danger: !auto, autoRenewable: auto, level: level }
 }

@@ -2524,6 +2524,13 @@ try {
   else fail('必须重登文案', '没找到')
   if (/level === 'urgent'/.test(monitorSrc)) ok('顶部点名叫紧急站（urgent）')
   else fail('紧急站提示', '没找到')
+  // 自动登录三态文案：验证码 / 有凭据失败 / 完全没凭据
+  if (monitorSrc.includes('验证码拦') && monitorSrc.includes('静默同步')) ok('验证码站：写明只能靠浏览器静默同步')
+  else fail('验证码站文案', '没找到')
+  if (monitorSrc.includes('测试续期') && /canAutoLogin/.test(monitorSrc)) ok('有凭据但失败：指向「测试续期」')
+  else fail('有凭据文案', '没找到')
+  if (monitorSrc.includes('填写账号密码启用自动登录')) ok('没凭据：提示先填账号')
+  else fail('无凭据文案', '没找到')
 }
 
 // ── 结果 ────────────────────────────────────────────────────────────
