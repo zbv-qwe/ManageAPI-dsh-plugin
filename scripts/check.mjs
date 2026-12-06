@@ -2411,6 +2411,42 @@ try {
       fail('自动登录（后台浏览器）', String(err && err.message ? err.message : err))
     }
 
+    // ── 清除浏览器配置 / 新 phase 文案 / 「后台浏览器已关闭」 ──
+    try {
+      const monSrc = await readFile(join(root, 'src', 'parts', '10-monitor.js'), 'utf8')
+      const pkg = await readFile(join(root, 'lib', 'client.js'), 'utf8')
+      const { resolveWrite } = await import(pathToFileURL(join(root, 'lib', 'write-proxy.js')).href)
+
+      const rule = resolveWrite('DELETE', '/api/providers/p_1/browser-profile')
+      if (rule && rule.name === '清除浏览器配置') ok('白名单放行 DELETE /api/providers/:id/browser-profile')
+      else fail('白名单浏览器配置', JSON.stringify(rule))
+
+      if (/window\.confirm[\s\S]{0,120}已保存的登录会话会一起删掉/.test(monSrc) && /已清除浏览器配置，下次登录会重新建一份/.test(monSrc)) {
+        ok('清除浏览器配置有二次确认 + 成功提示')
+      } else fail('清除配置确认/提示', 'missing')
+      if (/setResult\(\{ ok: false, text: '清除失败：'/.test(monSrc)) ok('清除失败会把原因显示出来')
+      else fail('清除失败提示', 'missing')
+
+      const detailText = textOf(internals.MonitorTokenDetail({ provider: { id: 'p1', name: '秋', longTerm: { tier: 'auto', reason: 'ok' } }, onClose() {}, actions: {} })).replace(/\s+/g, ' ')
+      if (detailText.includes('清除浏览器配置')) ok('详情弹窗里有「清除浏览器配置」按钮')
+      else fail('清除配置按钮渲染', detailText.slice(0, 200))
+
+      if (/phase === 'needs-credentials'/.test(monSrc) && /先在账号密码区填一次账号密码，才能自动登录/.test(monSrc)) {
+        ok('needs-credentials：提示「先在账号密码区填一次账号密码」')
+      } else fail('needs-credentials 文案', 'missing')
+      if (/phase === 'timeout'/.test(monSrc) && /5 分钟内没检测到验证完成，窗口已关，可再点一次/.test(monSrc)) {
+        ok('timeout：提示「5 分钟内没检测到完成，窗口已关，可再点一次」')
+      } else fail('timeout 文案', 'missing')
+      if (/out\.closed === true \? '；后台浏览器已关闭'/.test(monSrc)) ok('captured 且 closed=true 时补「后台浏览器已关闭」')
+      else fail('closed 提示', 'missing')
+      if (/keepOpen === true/.test(monSrc) && /窗口已经弹出来了/.test(monSrc)) ok('needs-manual + keepOpen：提示窗口已弹出、5 分钟限制')
+      else fail('keepOpen 提示', 'missing')
+      if (pkg.includes('清除浏览器配置') && pkg.includes('browser-profile') && pkg.includes('后台浏览器已关闭')) ok('包内已含清除配置 / 已关闭 / 端点字符串')
+      else fail('包内新字符串', 'missing')
+    } catch (err) {
+      fail('清除浏览器配置与新 phase 文案', String(err && err.message ? err.message : err))
+    }
+
     // ── 全局样式收口：内联字号/圆角/间距不再写死，颜色走令牌 ──
     try {
       const parts = ['05-overview.js', '10-monitor.js', '20-free.js', '30-gateway.js', '40-benchmark.js', '50-pricing.js', '60-decision.js', '70-probes.js', '80-usage.js']
