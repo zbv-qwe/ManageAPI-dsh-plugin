@@ -2317,14 +2317,35 @@ try {
     try {
       const monSrc = await readFile(join(root, 'src', 'parts', '10-monitor.js'), 'utf8')
       const pkg = await readFile(join(root, 'lib', 'client.js'), 'utf8')
-      if (/reason === 'already-valid'/.test(monSrc) && /浏览器登录态已是最新（令牌可用/.test(monSrc)) {
-        ok('already-valid：提示「浏览器登录态已是最新（令牌可用，到期 X）」')
-      } else fail('already-valid 文案', 'missing')
+      {
+        const pick = internals.monitorCaptureText
+        if (typeof pick !== 'function') throw new Error('monitorCaptureText 未导出')
+        const failedChain = { final: 'failed', method: null, steps: [] }
+        const renewedChain = { final: 'renewed', method: 'refresh', expiresAt: '2026-12-20T00:00:00Z' }
+        const a1 = pick('already-valid', failedChain, '2026-12-06T09:37:00Z', null)
+        const a2 = pick('already-valid', renewedChain, '2026-12-06T09:37:00Z', null)
+        const a3 = pick('already-valid', failedChain, null, '2026-12-06T09:37:00Z')
+        const a4 = pick('new-token', { final: 'renewed', method: 'refresh' }, '2026-12-20T00:00:00Z', null)
+        if (a1.includes('到期 12-06 17:37') && a1.includes('不能自动续期') && a1.includes('请重登一次') && !a1.includes('到期 —')) {
+          ok('already-valid + 链失败：一句人话且带真实到期时间（不再「到期 —」）', a1)
+        } else fail('already-valid 链失败文案', a1)
+        if (a2.includes('浏览器登录态已是最新（到期 12-06 17:37）') && a2.includes('已自动续期到 12-20')) {
+          ok('already-valid + 链成功：写明自动续期到哪天', a2)
+        } else fail('already-valid 链成功文案', a2)
+        if (a3.includes('到期 12-06 17:37')) ok('后端没给 expiresAt 时回退到该站 adminTokenExpiresAt')
+        else fail('到期时间兜底', a3)
+        if (a4.includes('已抓到新令牌并自动导入（到期 12-20')) ok('new-token 文案带到期时间')
+        else fail('new-token 文案', a4)
+        if (![a1, a2, a3, a4].some((t) => /到期\s*(—|-|未知)/.test(t))) ok('四种情况都不出现「到期 —/未知」')
+        else fail('到期占位', JSON.stringify([a1, a2, a3, a4]))
+        if (/monitorCaptureLogin\(p\.id, ctx,[\s\S]{0,200}p\.adminTokenExpiresAt\)/.test(monSrc)) ok('卡片调用把该站到期时间作为兜底传进 helper')
+        else fail('兜底参数接线', 'missing p.adminTokenExpiresAt')
+      }
       if (/已抓到新令牌并自动导入/.test(monSrc) && /reason: 'new-token'/.test(monSrc)) {
         ok('new-token：提示「已抓到新令牌并自动导入」，轮询路径也带 reason')
       } else fail('new-token 文案', 'missing')
-      if (/chain\.final === 'failed'/.test(monSrc) && /只能用到到期/.test(monSrc)) {
-        ok('令牌可用但 refresh 失效：如实说明「只能用到到期」，不伪装成功也不报失败')
+      if (/但不能自动续期——到期后请重登一次/.test(monSrc)) {
+        ok('令牌可用但 refresh 失效：如实说「不能自动续期——到期后请重登一次」，不伪装成功也不报失败')
       } else fail('refresh 失败如实说明', 'missing')
       if (/setCaptureBusy\(false\)/.test(monSrc) && /if \(phase !== 'waiting'\)/.test(monSrc)) ok('三态（captured/timeout/报错）都恢复按钮')
       else fail('三态恢复', 'missing')
