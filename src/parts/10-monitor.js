@@ -159,13 +159,28 @@ function monitorTokenAdvice(p) {
   return null
 }
 
+/**
+ * 长期验证分档（后端 longTerm 是唯一口径）：
+ * auto=真正无人值守 / conditional=半自动 / manual=需手动。
+ */
+function monitorLongTerm(p) {
+  var lt = (p && p.longTerm) || {}
+  var tier = lt.tier || 'manual'
+  var reason = lt.reason || ''
+  if (tier === 'auto') return { label: '长期自动', cls: 'ok', reason: reason }
+  if (tier === 'conditional') return { label: '半自动', cls: 'warn', reason: reason }
+  return { label: '需手动', cls: 'danger', reason: reason }
+}
+
 /** 顶部总览：几个站能自动续、几个仅手动、几个已过期。 */
 function monitorTokenSummary(providers, now) {
-  var out = { total: 0, auto: 0, manual: 0, expired: 0 }
+  var out = { total: 0, auto: 0, conditional: 0, manual: 0, expired: 0 }
   ;(providers || []).forEach(function (p) {
     if (!p) return
     out.total += 1
-    if (monitorTokenRenewal(p).key === 'refresh') out.auto += 1
+    var badge = monitorLongTerm(p)
+    if (badge.cls === 'ok') out.auto += 1
+    else if (badge.cls === 'warn') out.conditional += 1
     else out.manual += 1
     if (monitorTokenExpiry(p, now).state === 'expired') out.expired += 1
   })
@@ -275,6 +290,9 @@ function MonitorTokenCard(props) {
       '到期 ' + (expiry.state === 'unknown' ? '未知' : expiry.text),
       ' · 上次续期 ' + lastRenew + '（' + renewState + '）',
     ),
+    h('p', { className: 'token-card-meta', title: '真正长期 = 有账号密码可自动重登，或 Chrome 登录态可静默同步' },
+      '长期验证：', h('span', { className: 'badge ' + monitorLongTerm(p).cls }, monitorLongTerm(p).label),
+      monitorLongTerm(p).reason ? ' · ' + monitorLongTerm(p).reason : ''),
     monitorTokenDeadline(p)
       ? h('p', {
           className: monitorTokenDeadline(p).danger ? 'token-card-warn' : 'token-card-meta',
@@ -1993,10 +2011,10 @@ function MonitorView(props) {
         return d && d.level === 'urgent' && d.mustReloginBy
       }).map(function (item) { return item.name || item.id }).filter(Boolean)
       if (urgent.length) {
-        return '长期验证：' + sum.auto + ' 个站可自动续期 / ' + sum.manual + ' 个仅手动 / ' + sum.expired + ' 个已过期（共 ' + sum.total + ' 个站）'
+        return '长期验证：' + sum.auto + ' 个真正长期 / ' + sum.conditional + ' 个半自动 / ' + sum.manual + ' 个需手动（共 ' + sum.total + ' 个站）'
           + ' ⚠️ ' + urgent.join('、') + ' 的令牌 24 小时内到期且无法自动续期，请在这些日期前到 Chrome 重新登录'
       }
-      return '长期验证：' + sum.auto + ' 个站可自动续期 / ' + sum.manual + ' 个仅手动 / ' + sum.expired + ' 个已过期（共 ' + sum.total + ' 个站）'
+      return '长期验证：' + sum.auto + ' 个真正长期 / ' + sum.conditional + ' 个半自动 / ' + sum.manual + ' 个需手动（共 ' + sum.total + ' 个站）'
     })()),
     h('div', { className: 'sites-bar' },
       h('input', {

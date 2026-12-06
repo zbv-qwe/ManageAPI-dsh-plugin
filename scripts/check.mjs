@@ -2531,6 +2531,15 @@ try {
   else fail('有凭据文案', '没找到')
   if (monitorSrc.includes('填写账号密码启用自动登录')) ok('没凭据：提示先填账号')
   else fail('无凭据文案', '没找到')
+  // 长期验证三档
+  if (/function monitorLongTerm/.test(monitorSrc)) ok('插件有长期验证档位函数 monitorLongTerm')
+  else fail('档位函数', '没找到')
+  for (const [label, needle] of [['长期自动', '长期自动'], ['半自动', '半自动'], ['需手动', '需手动']]) {
+    if (monitorSrc.includes(needle)) ok('档位文案：' + label)
+    else fail('档位文案：' + label, needle)
+  }
+  if (monitorSrc.includes('个真正长期') && monitorSrc.includes('个半自动')) ok('顶部总览按三档计数')
+  else fail('总览三档计数', '没找到')
 }
 
 // ── 结果 ────────────────────────────────────────────────────────────
