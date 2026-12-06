@@ -820,6 +820,160 @@ function DecisionView(props) {
       h('b', null, '同一个模型在不同站的状态是各自独立的'),
       '（A 站健康、B 站掉包很正常），所以这里按「站 × 模型」逐条评估，状态下方会写明具体原因。',
     ),
+    h(ModelCapsEditor),
     panels,
+  )
+}
+
+// ── 模型能力编辑区（手动覆盖：上下文 / 最大输出 / 图片 / 推理档位）──────
+//
+// 为什么在这里：DSH 的模型编辑页只给 llm-pi-ai / llm-deepseek 两个命名空间渲染
+// 可编辑字段（ProviderEditor.tsx:162-165），我们的命名空间落到 unknown，只有一行
+// 提示。所以「能手动改」只能由我们自己的面板提供：读写 daemon 的
+// `GET /api/model-capabilities` 与 `PATCH /api/settings {modelOverrides}`，
+// 优先级 override > 官方目录 > 站点自报，改完立即生效、不用重启。
+//
+// 只影响「模型能力声明」，不碰路由与计费。
+function modelCapsSourceLabel(source) {
+  if (source === 'override') return '覆盖中'
+  if (source === 'catalog') return '来自目录'
+  if (source === 'site') return '来自站点'
+  return '未知'
+}
+
+function ModelCapsEditor() {
+  var openPair = React.useState(false)
+  var open = openPair[0]
+  var setOpen = openPair[1]
+  var dataPair = React.useState(null)
+  var data = dataPair[0]
+  var setData = dataPair[1]
+  var statusPair = React.useState('')
+  var status = statusPair[0]
+  var setStatus = statusPair[1]
+
+  function load() {
+    setStatus('读取中…')
+    fetchJson('model-capabilities').then(function (res) {
+      if (!res || !res.ok) {
+        setStatus('读取失败：' + ((res && res.error) || '未知原因'))
+        return
+      }
+      setData(res.body || { models: [], overrides: {} })
+      setStatus('')
+    })
+  }
+
+  function toggle() {
+    var next = !open
+    setOpen(next)
+    if (next && !data) load()
+  }
+
+  function rowOf(ev) {
+    return ev.currentTarget.closest('.mc-row')
+  }
+
+  function readRow(row) {
+    var entry = {}
+    var ctx = row.querySelector('[data-field="contextWindow"]').value.trim()
+    if (ctx) {
+      var n = Number(ctx)
+      if (!isFinite(n) || n <= 0 || Math.floor(n) !== n) throw new Error('上下文必须是正整数')
+      entry.contextWindow = n
+    }
+    var max = row.querySelector('[data-field="maxTokens"]').value.trim()
+    if (max) {
+      var m = Number(max)
+      if (!isFinite(m) || m <= 0 || Math.floor(m) !== m) throw new Error('最大输出必须是正整数')
+      entry.maxTokens = m
+    }
+    var image = Boolean(row.querySelector('[data-field="image"]').checked)
+    entry.inputModalities = image ? ['text', 'image'] : ['text']
+    if (row.querySelector('[data-field="noReasoning"]').checked) entry.reasoningEfforts = []
+    else {
+      var text = row.querySelector('[data-field="efforts"]').value.trim()
+      if (text) {
+        entry.reasoningEfforts = text.split(',').map(function (s) { return s.trim() }).filter(Boolean)
+      }
+    }
+    return entry
+  }
+
+  function saveOne(ev, clear) {
+    var row = rowOf(ev)
+    var id = row.getAttribute('data-model')
+    if (!id) return
+    var next = Object.assign({}, (data && data.overrides) || {})
+    try {
+      if (clear) delete next[id]
+      else next[id] = readRow(row)
+    } catch (error) {
+      setStatus('没保存：' + error.message)
+      return
+    }
+    setStatus('保存中…')
+    writeOp('PATCH', '/api/settings', { modelOverrides: next }).then(function (res) {
+      if (!res || res.ok === false) {
+        setStatus('保存失败：' + ((res && res.error) || '未知原因'))
+        return
+      }
+      setStatus(clear ? '已清除覆盖，回落到目录值' : '已保存，立刻生效')
+      load()
+    })
+  }
+
+  var body = null
+  if (open) {
+    if (!data) body = h('p', { className: 'hint' }, status || '读取中…')
+    else {
+      var overrides = data.overrides || {}
+      var models = data.models || []
+      body = h(
+        'div',
+        null,
+        h('p', { className: 'hint' }, '只影响「模型能力声明」（上下文 / 最大输出 / 图片 / 推理档位），不改路由与计费。留空 = 用官方目录的值；「清除覆盖」整条回落。'),
+        status ? h('p', { className: 'hint' }, status) : null,
+        models.length === 0
+          ? h('p', { className: 'hint' }, '还没有模型清单')
+          : models.map(function (m) {
+              var ov = overrides[m.id] || {}
+              var overridden = Object.keys(ov).length > 0
+              var efforts = ov.reasoningEfforts !== undefined ? ov.reasoningEfforts : (m.reasoningEfforts || [])
+              var imageOn = ov.inputModalities ? ov.inputModalities.indexOf('image') >= 0
+                : Array.isArray(m.inputModalities) && m.inputModalities.indexOf('image') >= 0
+              return h(
+                'div',
+                {
+                  key: 'mc-' + m.id,
+                  className: 'mc-row',
+                  'data-model': m.id,
+                  style: { display: 'flex', flexWrap: 'wrap', gap: '8px', alignItems: 'center', padding: '8px 0', borderBottom: '1px solid var(--border)' },
+                },
+                h('b', { style: { minWidth: '170px' } }, m.name || m.id),
+                h('span', { className: 'badge' + (overridden ? ' ok' : '') }, overridden ? '覆盖中' : modelCapsSourceLabel(m.source)),
+                h('label', null, '上下文 ', h('input', { type: 'number', 'data-field': 'contextWindow', defaultValue: ov.contextWindow || '', placeholder: m.contextWindow ? String(m.contextWindow) : '未知', style: { width: '105px' } })),
+                h('label', null, '最大输出 ', h('input', { type: 'number', 'data-field': 'maxTokens', defaultValue: ov.maxTokens || '', placeholder: m.maxTokens ? String(m.maxTokens) : '未知', style: { width: '100px' } })),
+                h('label', null, h('input', { type: 'checkbox', 'data-field': 'image', defaultChecked: imageOn }), ' 支持图片'),
+                h('label', null, '推理档位 ', h('input', { type: 'text', 'data-field': 'efforts', defaultValue: (efforts || []).join(','), placeholder: 'low,high,max', style: { width: '160px' } })),
+                h('label', null, h('input', { type: 'checkbox', 'data-field': 'noReasoning', defaultChecked: Array.isArray(ov.reasoningEfforts) && ov.reasoningEfforts.length === 0 }), ' 不支持推理'),
+                h('span', { className: 'grow' }),
+                h('button', { type: 'button', className: 'ghost tiny', onClick: function (ev) { saveOne(ev, false) } }, '保存'),
+                h('button', { type: 'button', className: 'ghost tiny', onClick: function (ev) { saveOne(ev, true) } }, '清除覆盖')
+              )
+            })
+      )
+    }
+  }
+
+  return h(
+    'div',
+    { style: { marginTop: '10px' } },
+    h(
+      'button',
+      { type: 'button', className: 'ghost with-icon', onClick: toggle },
+      (open ? '收起' : '模型能力') + '（手动覆盖上下文 / 输出 / 图片 / 推理档位）'
+    ),
+    body
   )
 }

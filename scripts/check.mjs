@@ -2491,6 +2491,41 @@ try {
   }
 }
 
+// ── 模型能力编辑区 + 到期语义（插件侧）──────────────────────────────
+{
+  const decisionSrc = await readFile(join(root, 'src', 'parts', '60-decision.js'), 'utf8')
+  const monitorSrc = await readFile(join(root, 'src', 'parts', '10-monitor.js'), 'utf8')
+  const proxySrc = await readFile(join(root, 'lib', 'write-proxy.js'), 'utf8')
+
+  if (/function ModelCapsEditor/.test(decisionSrc) && /h\(ModelCapsEditor\)/.test(decisionSrc)) ok('决策页挂上了「模型能力」编辑区')
+  else fail('模型能力编辑区挂载', '没找到 ModelCapsEditor')
+  if (/model-capabilities/.test(decisionSrc)) ok('编辑区读 GET /api/model-capabilities')
+  else fail('读能力清单', '没找到 model-capabilities')
+  if (/writeOp\('PATCH', '\/api\/settings', \{ modelOverrides/.test(decisionSrc)) ok('保存走 PATCH /api/settings {modelOverrides}')
+  else fail('保存路径', '没找到')
+  for (const [label, needle] of [
+    ['来源 badge：覆盖中', '覆盖中'],
+    ['来源 badge：来自目录', '来自目录'],
+    ['不支持推理（空数组）', "entry.reasoningEfforts = []"],
+    ['清除覆盖', '清除覆盖'],
+  ]) {
+    if (decisionSrc.includes(needle)) ok('能力编辑区：' + label)
+    else fail('能力编辑区：' + label, needle)
+  }
+  if (/modelOverrides/.test(proxySrc) || /PATCH', pattern: \/\^\\\/api\\\/settings\$\//.test(proxySrc)) ok('写白名单允许改设置（覆盖层靠它落盘）')
+  else fail('写白名单', '没有 PATCH /api/settings')
+
+  // 到期语义：能自动续 vs 必须重登，两个文案都要在
+  if (/function monitorTokenDeadline/.test(monitorSrc)) ok('插件卡有到期语义函数')
+  else fail('到期语义函数', '没找到 monitorTokenDeadline')
+  if (monitorSrc.includes('系统会自动续期')) ok('可自动续的站写「会自动续期」')
+  else fail('可自动续文案', '没找到')
+  if (monitorSrc.includes('前在浏览器重新登录该站')) ok('不可自动续的站写「必须重新登录」')
+  else fail('必须重登文案', '没找到')
+  if (/level === 'urgent'/.test(monitorSrc)) ok('顶部点名叫紧急站（urgent）')
+  else fail('紧急站提示', '没找到')
+}
+
 // ── 结果 ────────────────────────────────────────────────────────────
 console.log('')
 if (failures.length) {
