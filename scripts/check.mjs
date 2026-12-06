@@ -316,22 +316,35 @@ try {
     void entryById
   }
 
-  // ── 收尾：只保留 adapter；列表来源是静态块，另给手动刷新入口 ──
-  // 上一版加的 configurable + modelDiscovery 是重复的路（列表里根本不显示），
-  // 却让每次打开模型页都打一次网关 /v1/models → 卡几秒。这里钉住「已撤掉」。
+  // ── 收尾：adapter + 声明 + 发现三条都要在（各管一段，缺一条就只剩一半）──
+  // 上一版把声明那条撤了，理由是「列表里不显示」——真实原因不在这条路上：
+  // 设置镜像只收 volatile 字段，而插件没导 Config 时根本没有命名空间，前端 store
+  // 直接把这个 provider 丢掉（见 lib/config-schema.js 的注释）。
   {
     const idxSrc = await readFile(join(root, 'lib', 'index.js'), 'utf8')
     const llmSrc = await readFile(join(root, 'lib', 'llm-adapter.js'), 'utf8')
     const toolsSrc = await readFile(join(root, 'lib', 'tools.js'), 'utf8')
     const cmdSrc = await readFile(join(root, 'lib', 'commands.js'), 'utf8')
 
-    // ① 不再调 configurable / discovery
-    if (!/registerConfigurableProviders\(/.test(idxSrc + llmSrc)) ok('不再调用 registerConfigurableProviders')
-    else fail('不再调用 registerConfigurableProviders', '仍能在 lib 里找到')
-    if (!/registerModelDiscovery\(/.test(idxSrc + llmSrc)) ok('不再调用 registerModelDiscovery（去掉模型页的实时网络调用）')
-    else fail('不再调用 registerModelDiscovery', '仍能在 lib 里找到')
-    if (!/declareConfigurableProvider/.test(llmSrc)) ok('适配层不再导出 configurable 声明函数')
-    else fail('declareConfigurableProvider 已删', '还留着')
+    // ① 三条链路都在：adapter（选择器）/ 声明（模型服务商页）/ 发现（获取可用模型）
+    if (/registerConfigurableProviders\(\[entry\]\)/.test(idxSrc)) ok('声明可配置 provider（模型服务商页那一行靠它）')
+    else fail('声明可配置 provider', '没找到 registerConfigurableProviders([entry])')
+    if (/registerModelDiscovery\(settingsNs,/.test(idxSrc)) ok('注册模型发现（只给「获取可用模型」按钮用）')
+    else fail('注册模型发现', '没找到 registerModelDiscovery(settingsNs, …)')
+    if (/export const Config/.test(idxSrc) && /buildConfigSchema/.test(idxSrc)) ok('导出 Config（没有它设置镜像里就没有本插件的命名空间）')
+    else fail('导出 Config', '没找到')
+    if (/settingsPath: \['provider'\]/.test(idxSrc)) ok("settingsPath 指向 provider 段（不整段接管插件配置）")
+    else fail('settingsPath', "没找到 settingsPath: ['provider']")
+    if (/declared: false/.test(idxSrc)) ok('declared: false（这条路由由我们自己的 adapter 注册）')
+    else fail('declared: false', '没找到')
+    if (/defaultBaseURL: gatewayBaseUrl/.test(idxSrc) && /provider\.baseURL/.test(idxSrc)) {
+      ok('defaultBaseURL = 生效的网关地址（卡片里填的 baseURL 真的会用上）')
+    } else fail('defaultBaseURL', '没找到 gatewayBaseUrl / provider.baseURL')
+    const declareCalls = (idxSrc.match(/tryDeclare\(llm, phase\)/g) || []).length
+    if (declareCalls >= 2) ok('注册成功后就地声明（apply 与 inject 两条路径都调）', `${declareCalls} 处`)
+    else fail('注册后声明', `只有 ${declareCalls} 处`)
+    if (!/declareConfigurableProvider/.test(llmSrc)) ok('适配层没有遗留的声明函数（声明只在 index 里）')
+    else fail('declareConfigurableProvider 残留', '还留着')
 
     // ② 仍保留 registerAdapter（请求转发必须有）
     if (/llm\.registerAdapter\(\[config\.dshProvider\], adapter\)/.test(idxSrc)) ok('仍调用 registerAdapter（请求转发还需要它）')
@@ -377,6 +390,182 @@ try {
     if (/async function reconcileMode\(\)/.test(daemonSrc) && /await reconcileMode\(\)/.test(daemonSrc)) ok('daemon 探活校正 mode 仍在')
     else fail('daemon reconcileMode', '没找到')
   }
+  // ── [1d] provider 由插件自带：声明 / 软降级 / 旧块清理 / 清单缓存 ──
+  //
+  // 这一组用 fake ctx.llm 真跑 apply()，钉的是「装上插件就出现」的三段链路：
+  //   adapter（选择器里的模型）+ 声明（模型服务商页的那一行）+ 模型发现。
+  {
+    const mod = await import(pathToFileURL(join(root, 'lib', 'index.js')).href)
+    const makeLlm = (overrides = {}) => {
+      const calls = { adapters: [], configurable: [], discoveries: [], adapterReplace: [], configurableReplace: [] }
+      const llm = {
+        registerAdapter(routes, adapter) {
+          calls.adapters.push({ routes, adapter })
+          const handle = () => {}
+          handle.replace = (next) => calls.adapterReplace.push(next)
+          return handle
+        },
+        registerConfigurableProviders(entries) {
+          calls.configurable.push(entries)
+          const handle = () => {}
+          handle.replace = (next) => calls.configurableReplace.push(next)
+          return handle
+        },
+        registerModelDiscovery(ns, fn) {
+          calls.discoveries.push({ ns, fn })
+          return () => {}
+        },
+        ...overrides,
+      }
+      return { llm, calls }
+    }
+    const makeCtx = (llm, services = {}) => ({
+      fiber: { entry: { options: { id: 'manage-api' } } },
+      inject(deps, cb) { cb(this); return () => {} },
+      effect(fn) { const d = fn(); return () => { if (typeof d === 'function') d() } },
+      on() { return () => {} },
+      get(name) { if (name === 'llm') return llm; return services[name] },
+      provide() { return () => {} },
+      logger() { return { info() {}, warn() {}, error() {} } },
+    })
+    const baseConfig = { port: 5999, autoStart: false, proxyEnabled: false, promptContext: false, llmAdapter: true }
+
+    // ① 正常注册：同一个 provider id 同时给 adapter 与声明
+    {
+      const { llm, calls } = makeLlm()
+      mod.apply(makeCtx(llm), baseConfig)
+      const route = calls.adapters[0] && calls.adapters[0].routes && calls.adapters[0].routes[0]
+      const entry = calls.configurable[0] && calls.configurable[0][0]
+      if (route === 'manage-api-gw' && entry && entry.provider === route) ok('adapter 与 provider 声明用同一个 provider id')
+      else fail('同一个 provider id', JSON.stringify({ route, entry: entry && entry.provider }))
+      if (entry && entry.settingsNs === 'manage-api') ok('settingsNs 取插件条目 id（与设置镜像的命名空间一致）')
+      else fail('settingsNs 取插件条目 id', String(entry && entry.settingsNs))
+      if (entry && Array.isArray(entry.settingsPath) && entry.settingsPath.join('.') === 'provider') ok('settingsPath 指向 provider 段')
+      else fail('settingsPath', JSON.stringify(entry && entry.settingsPath))
+      if (entry && entry.declared === false && String(entry.defaultBaseURL) === 'http://127.0.0.1:5999/v1') {
+        ok('declared:false + defaultBaseURL 指向本机网关')
+      } else fail('declared/defaultBaseURL', JSON.stringify({ declared: entry && entry.declared, base: entry && entry.defaultBaseURL }))
+      if (calls.discoveries[0] && calls.discoveries[0].ns === 'manage-api') ok('模型发现注册在同一个命名空间')
+      else fail('模型发现命名空间', String(calls.discoveries[0] && calls.discoveries[0].ns))
+      if (calls.adapters.length === 1 && calls.configurable.length === 1) ok('一次 apply 只注册一次（不重复占槽位）')
+      else fail('注册次数', JSON.stringify({ adapters: calls.adapters.length, configurable: calls.configurable.length }))
+    }
+
+    // ② 声明抛错（比如宿主已有同名声明）：不冒泡、adapter 照常可用
+    {
+      const { llm, calls } = makeLlm({
+        registerConfigurableProviders() { throw new Error('configurable provider "manage-api-gw" is already declared') },
+      })
+      let threw = null
+      try { mod.apply(makeCtx(llm), baseConfig) } catch (error) { threw = error }
+      if (!threw) ok('声明失败不冒泡（apply 照常返回）')
+      else fail('声明失败不冒泡', String(threw && threw.message))
+      if (calls.adapters.length === 1) ok('声明失败时 adapter 仍已注册（模型照样能用）')
+      else fail('声明失败时 adapter 仍已注册', String(calls.adapters.length))
+      if (calls.discoveries.length === 0) ok('声明失败时不再注册模型发现（不留半套状态）')
+      else fail('声明失败时不注册发现', String(calls.discoveries.length))
+    }
+
+    // ③ Config：provider 段必须是 volatile（否则设置镜像里没有命名空间）
+    {
+      const schemaMod = await import(pathToFileURL(join(root, 'lib', 'config-schema.js')).href)
+      if (typeof mod.Config === 'undefined' || (mod.Config && typeof mod.Config.toJSON === 'function')) {
+        ok('Config 要么可序列化、要么显式 undefined（绝不导出 null）')
+      } else fail('Config 形状', typeof mod.Config)
+      // 假 z：只验证声明了哪些键。不依赖本机有没有装 schemastery。
+      const fake = {
+        object(dict) {
+          return {
+            type: 'object', dict,
+            default() { return this },
+            volatile() { this.meta = { ...(this.meta || {}), volatile: true }; return this },
+            role(value) { this.meta = { ...(this.meta || {}), role: value }; return this },
+            toJSON() { return {} },
+          }
+        },
+        string() {
+          return {
+            type: 'string',
+            role(value) { this.meta = { ...(this.meta || {}), role: value }; return this },
+          }
+        },
+        boolean() { return { type: 'boolean' } },
+        array(inner) { return { type: 'array', inner } },
+      }
+      const built = schemaMod.buildConfigSchema(fake)
+      const keys = Object.keys(built.dict || {})
+      for (const key of ['provider', 'dshProvider', 'removeLegacyProviderBlock']) {
+        if (keys.includes(key)) ok(`Config 声明了 ${key}`)
+        else fail(`Config 声明了 ${key}`, JSON.stringify(keys))
+      }
+      if (built.dict.provider.meta && built.dict.provider.meta.volatile === true) {
+        ok('provider 标了 volatile（没它整个命名空间不会出现在设置镜像里）')
+      } else fail('provider 标了 volatile', 'meta.volatile 不是 true')
+    }
+
+    // ④ 旧静态块清理：只删用户层、写完回读、没块不算失败
+    {
+      const makeEditor = (config) => {
+        let current = config
+        const rows = () => [{ entry: { id: 'llm-pi-ai' }, inherited: {}, override: current }]
+        return {
+          configuration: rows,
+          async edit(entry, fn) { current = fn(current, {}) },
+          snapshot: () => current,
+          rows,
+        }
+      }
+      const runCleanup = async (editor) => {
+        const commands = []
+        const { llm, calls } = makeLlm()
+        const ctx = makeCtx(llm, { configEditor: editor, commands: { register(def) { commands.push(def); return () => {} } } })
+        mod.apply(ctx, baseConfig)
+        return { result: await commands[0].handler({ rawInput: 'cleanup' }), calls }
+      }
+
+      const editor = makeEditor({ providers: { 'dsh-manage-api': { models: [{ id: 'x' }] }, 'manage-api-gw': { api: 'openai' } } })
+      const { result, calls: cleanupCalls } = await runCleanup(editor)
+      if (cleanupCalls.configurable.length === 1 && cleanupCalls.configurable[0][0].provider === 'manage-api-gw') {
+        ok('删旧块前后声明不变（provider 来自插件自身，profile 块删了也还在）')
+      } else fail('删旧块后声明仍在', JSON.stringify(cleanupCalls.configurable))
+      if (result.kind === 'success' && editor.snapshot().providers['dsh-manage-api'] === undefined) {
+        ok('/manage cleanup 删掉旧块（用户层）')
+      } else fail('/manage cleanup 删掉旧块', JSON.stringify({ kind: result.kind, left: editor.snapshot().providers }))
+      if (editor.snapshot().providers['manage-api-gw']) ok('只删 dsh-manage-api，其它 provider 不动')
+      else fail('其它 provider 不动', JSON.stringify(editor.snapshot().providers))
+
+      const empty = makeEditor({ providers: {} })
+      const emptyResult = (await runCleanup(empty)).result
+      if (emptyResult.kind === 'success' && /无需处理/.test(emptyResult.text)) ok('没有旧块时返回成功（不算失败）')
+      else fail('没有旧块时返回成功', JSON.stringify(emptyResult))
+
+      const inheritedOnly = {
+        configuration: () => [{ entry: { id: 'llm-pi-ai' }, inherited: { providers: { 'dsh-manage-api': { models: [] } } }, override: {} }],
+        async edit() { throw new Error('不该写继承层') },
+      }
+      const inheritedResult = (await runCleanup(inheritedOnly)).result
+      if (inheritedResult.kind === 'error' && /继承层/.test(inheritedResult.text)) ok('只存在于继承层时拒绝删除（不碰包自带默认）')
+      else fail('继承层拒绝删除', JSON.stringify(inheritedResult))
+    }
+
+    // ⑤ 清单短缓存：设置页重复加载不再打两遍网关
+    {
+      const { ManageApiAdapter } = await import(pathToFileURL(join(root, 'lib', 'llm-adapter.js')).href)
+      let fetches = 0
+      const adapter = new ManageApiAdapter({
+        providerId: 'manage-api-gw', displayName: 'ManageAPI 网关', baseUrl: 'http://127.0.0.1:5999/v1', apiKey: 'k',
+        fetchImpl: async () => {
+          fetches += 1
+          return new Response(JSON.stringify({ data: [{ id: 'm1', name: 'M1' }] }), { status: 200, headers: { 'content-type': 'application/json' } })
+        },
+      })
+      const first = await adapter.listModels('manage-api-gw')
+      const second = await adapter.listModels('manage-api-gw')
+      if (fetches === 1 && first.length === second.length) ok('模型清单 15s 内复用缓存（一次页面加载只问一次网关）')
+      else fail('模型清单缓存', `fetches=${fetches}`)
+    }
+  }
+
   // ── [1c] 插件默认配置：能装到任意机器、首次加载不抢锁 ──
   //
   // 回归防护：cordis.patch.yml 里原先写死了开发机的 Windows 路径
@@ -1661,6 +1850,113 @@ try {
       else fail('刷新失败文案', 'missing 范围已生效')
     } catch (err) {
       fail('对外输出语义修正', String(err && err.message ? err.message : err))
+    }
+
+    // ── 站点页「长期验证」：续期方式 / 到期状态 / 会话警告 / 建议操作 / 总览 ──
+    try {
+      const renewal = internals.monitorTokenRenewal
+      const expiry = internals.monitorTokenExpiry
+      const advice = internals.monitorTokenAdvice
+      const warn = internals.monitorTokenSessionWarning
+      const summary = internals.monitorTokenSummary
+      if (!renewal || !expiry || !advice || !warn || !summary) throw new Error('长期验证 helpers 未导出')
+
+      // 1) 续期方式映射
+      const r = [
+        renewal({ tokenRenewal: 'refresh' }).key,
+        renewal({ hasRefreshToken: true }).key,
+        renewal({ tokenRenewal: 'login' }).key,
+        renewal({ hasLoginCred: true }).key,
+        renewal({ tokenRenewal: null }).key,
+        renewal(null).key,
+      ]
+      if (r.join(',') === 'refresh,refresh,login,login,manual,manual') {
+        ok('续期方式映射：refresh / 账号重登 / 仅手动（含老 daemon 无 has* 时兜底）', r.join(','))
+      } else fail('续期方式映射', r.join(','))
+
+      // 2) 到期状态：已过期 / 临期(<24h) / 有效 / 未知
+      const now = Date.parse('2026-12-06T12:00:00Z')
+      const exp = [
+        expiry({ adminTokenExpiresAt: '2026-12-05T12:00:00Z' }, now).state,
+        expiry({ adminTokenExpiresAt: '2026-12-06T20:00:00Z' }, now).state,
+        expiry({ adminTokenExpiresAt: '2026-12-20T12:00:00Z' }, now).state,
+        expiry({}, now).state,
+      ]
+      if (exp.join(',') === 'expired,soon,ok,unknown') ok('到期状态：已过期 / 临期(<24h) / 有效 / 未知', exp.join(','))
+      else fail('到期状态', exp.join(','))
+      if (expiry({ adminTokenExpiresAt: '2026-12-06T20:00:00Z' }, now).cls === 'warn' && expiry({ adminTokenExpiresAt: '2026-12-05T12:00:00Z' }, now).cls === 'danger') {
+        ok('到期状态配色：临期黄、已过期红')
+      } else fail('到期配色', 'wrong')
+
+      // 3) 会话导入警告：sub2api + session + 无 refresh_token
+      const w = [
+        warn({ kind: 'sub2api', adminTokenSource: 'session' }),
+        warn({ kind: 'sub2api', adminTokenSource: 'session', hasRefreshToken: true }),
+        warn({ kind: 'new-api', adminTokenSource: 'session' }),
+        warn({ kind: 'sub2api', adminTokenSource: 'session', sessionRenewWarning: true }),
+      ]
+      if (w.join(',') === 'true,false,false,true') ok('会话警告：只有 sub2api+会话导入+无 refresh_token 才红字（后端给了就用后端）', w.join(','))
+      else fail('会话警告判定', w.join(','))
+
+      // 4) 建议操作
+      const a = [
+        advice({ kind: 'sub2api', adminTokenSource: 'session' }).key,
+        advice({ kind: 'new-api', adminTokenSource: 'login' }).key,
+        advice({ tokenRenewal: null }).key,
+        advice({ tokenRenewal: 'refresh', tokenRenewError: '人机验证' }).key,
+        advice({ tokenRenewal: 'refresh', tokenRenewError: '' }),
+      ]
+      if (a.join(',') === 'import-session,generate-token,login,login,') {
+        ok('建议操作：补导登录响应 / 生成长期令牌 / 账号登录 / 续期失败后重登 / 正常时不给按钮', a.map((x) => x || 'null').join(','))
+      } else fail('建议操作映射', a.map((x) => x || 'null').join(','))
+
+      // 5) 顶部总览
+      const sum = summary([
+        { tokenRenewal: 'refresh', adminTokenExpiresAt: '2026-12-20T00:00:00Z' },
+        { tokenRenewal: 'refresh', adminTokenExpiresAt: '2026-12-01T00:00:00Z' },
+        { tokenRenewal: null },
+        { tokenRenewal: 'login' },
+      ], now)
+      if (sum.total === 4 && sum.auto === 2 && sum.manual === 2 && sum.expired === 1) {
+        ok('总览：4 个站 → 2 可自动续 / 2 仅手动 / 1 已过期', JSON.stringify(sum))
+      } else fail('总览计数', JSON.stringify(sum))
+
+      // 6) 渲染：长期验证卡（已过期 + 错误原文 + 会话红字 + 建议按钮 + 测试续期）
+      const ctxStub = { reload() {}, togglePane() {}, notify() {} }
+      const cardOf = (prov) => textOf(internals.MonitorTokenCard({ provider: prov, ctx: ctxStub })).replace(/\s+/g, ' ')
+      const p1 = { id: 'p1', name: '秋', kind: 'sub2api', hasAdminToken: true, adminTokenTail: 'G4o9', tokenStatus: 'ok', tokenRenewal: 'refresh', adminTokenExpiresAt: '2026-12-01T00:00:00Z', tokenRenewError: '连接失败（UND_ERR_SOCKET）', tokenRenewedAt: '2026-11-25T00:00:00Z', tokenRenewMethod: 'refresh' }
+      const p2 = { id: 'p2', name: '北辰', kind: 'sub2api', adminTokenSource: 'session', hasAdminToken: true, tokenRenewal: null, adminTokenExpiresAt: '2026-12-30T00:00:00Z' }
+      const p3 = { id: 'p3', name: '格子云', kind: 'new-api', adminTokenSource: 'login', hasAdminToken: true, tokenRenewal: 'login', adminTokenExpiresAt: '2026-12-08T00:00:00Z', siteUrl: 'https://geziyun.example' }
+      const c1 = cardOf(p1)
+      const c2 = cardOf(p2)
+      const c3 = cardOf(p3)
+      if (c1.includes('长期验证') && c1.includes('测试续期') && c1.includes('自动刷新') && c1.includes('已过期')) {
+        ok('长期验证卡：自动刷新徽章 + 已过期红标 + 测试续期按钮')
+      } else fail('长期验证卡基础', c1.slice(0, 260))
+      if (c1.includes('上次失败：连接失败（UND_ERR_SOCKET）')) ok('卡片显示上次续期错误原文（不截断成「失败」）')
+      else fail('错误原文', c1.slice(0, 260))
+      if (c2.includes('仅手动') && c2.includes('此站只能撑到过期，无法自动续期') && c2.includes('导入完整登录响应（含 refresh_token）')) {
+        ok('会话导入站：仅手动 + 红字「只能撑到过期」+ 补导登录响应引导')
+      } else fail('会话站卡', c2.slice(0, 300))
+      if (c3.includes('去站点后台生成长期令牌')) ok('new-api 站给「生成长期令牌」引导')
+      else fail('new-api 引导', c3.slice(0, 240))
+      const monSrc = await readFile(join(root, 'src', 'parts', '10-monitor.js'), 'utf8')
+      if (monSrc.includes("h(MonitorTokenCard, { provider: p, ctx: ctx })") && monSrc.includes("monitorTokenSummary(providers)")) {
+        ok('站点卡里挂了长期验证卡，站点区顶部挂了总览')
+      } else fail('长期验证挂载', 'missing MonitorTokenCard/summary in site card')
+      // 7) 白名单 + 结果回传
+      const { resolveWrite, summarizeWrite: sumWrite } = await import(pathToFileURL(join(root, 'lib', 'write-proxy.js')).href)
+      const rule = resolveWrite('POST', '/api/providers/p1/test-renew')
+      if (rule && rule.name === '测试续期') ok('白名单放行 POST /api/providers/:id/test-renew')
+      else fail('白名单 test-renew', JSON.stringify(rule))
+      const slim = sumWrite({ ok: true, method: 'refresh', expiresAt: '2026-12-20T00:00:00Z' }, {}, '/api/providers/p1/test-renew')
+      if (slim.renew && slim.renew.ok === true && slim.renew.expiresAt) ok('续期结果回传面板（method / expiresAt / error）')
+      else fail('续期结果回传', JSON.stringify(slim))
+      const slimFail = sumWrite({ ok: false, error: '人机验证', reason: 'login-required' }, {}, '/api/providers/p1/test-renew')
+      if (slimFail.renew && slimFail.renew.ok === false && slimFail.renew.error === '人机验证') ok('续期失败原因也回传（不静默）')
+      else fail('续期失败回传', JSON.stringify(slimFail))
+    } catch (err) {
+      fail('站点页长期验证', String(err && err.message ? err.message : err))
     }
 
     // ── 全局样式收口：内联字号/圆角/间距不再写死，颜色走令牌 ──

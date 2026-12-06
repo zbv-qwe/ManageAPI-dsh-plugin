@@ -50,9 +50,13 @@
     "node": ">=20"
   },
   "peerDependencies": {
+    "@deepseek-ai/schemastery": "^3.19.0",
     "manage-api": "^0.3.0"
   },
   "peerDependenciesMeta": {
+    "@deepseek-ai/schemastery": {
+      "optional": true
+    },
     "manage-api": {
       "optional": true
     }
