@@ -250,6 +250,105 @@ function monitorTokenSummary(providers, now) {
   return out
 }
 
+/** 卡片上那句短原因：≤30 字，长内容一律收进详情弹窗 */
+function monitorLongTermShortReason(p) {
+  var lt = (p && p.longTerm) || {}
+  var code = (lt.rootCause && lt.rootCause.code) || ''
+  var map = {
+    'browser-session-only': '只有浏览器登录态，会过期',
+    'short-refresh': '只有短期 refresh，不能一直轮换',
+    'captcha-login': '登录需人机验证',
+    'no-credentials': '无免人工凭据',
+    'refresh-dead': 'refresh 已失效且无账号',
+    'session-expired': '登录会话已过期，需重登',
+    'login-failed': '有账号但登录失败',
+  }
+  if (map[code]) return map[code]
+  var reason = lt.reason || ''
+  return reason.length > 30 ? reason.slice(0, 30) + '…' : reason
+}
+
+/**
+ * 「长期令牌 / 续期」详情弹窗：卡片只留摘要，长内容全部进这里。
+ * 分块：状态摘要 → 根因全文 → 怎么做就能变绿 → 续期链每步 → 依据 → 操作。
+ */
+function MonitorTokenDetail(props) {
+  var p = props.provider || {}
+  var onClose = props.onClose || function () {}
+  var actions = props.actions || {}
+  var badge = monitorLongTerm(p)
+  var deadline = monitorTokenDeadline(p)
+  var chain = p.renewChain || null
+  var lines = monitorRenewChainLines(chain)
+  var evidence = monitorLongTermEvidence(p.longTermProbe)
+  var expiry = monitorTokenExpiry(p)
+  var lastRenew = p.tokenRenewedAt
+    ? monitorAgo(p.tokenRenewedAt) + (p.tokenRenewMethod ? ' · ' + p.tokenRenewMethod : '')
+    : '还没记录'
+
+  function section(title, body) {
+    return h('div', { key: title },
+      h('div', { className: 'hint', style: { marginBottom: '4px' } }, title),
+      body)
+  }
+
+  return h('div', {
+    className: 'modal',
+    style: { position: 'fixed', inset: '0', zIndex: 200 },
+    onClick: function (event) { if (event.target === event.currentTarget) onClose() },
+  },
+  h('div', { className: 'modal-backdrop', onClick: onClose }),
+  h('div', { className: 'modal-panel', style: { maxWidth: '720px', maxHeight: '86vh', overflowY: 'auto' } },
+    h('div', { className: 'modal-head' },
+      h('b', null, (p.name || '') + ' · 长期令牌 / 续期'),
+      h('button', { type: 'button', className: 'ghost', onClick: onClose }, '关闭')),
+    h('div', { className: 'modal-body', style: { display: 'flex', flexDirection: 'column', gap: '16px' } },
+      section('状态摘要', h('div', null,
+        h('span', { className: 'badge ' + badge.cls }, badge.label),
+        h('span', { className: 'hint', style: { marginLeft: '6px' } }, badge.reason),
+        // 到期只讲一遍：有 tokenDeadline 就用它（它是唯一口径），否则退回 expiresAt
+        deadline
+          ? h('div', {
+              className: 'hint',
+              style: { marginTop: '4px', color: deadline.danger ? 'var(--danger)' : 'var(--faint)' },
+            }, deadline.text + ' · 上次续期 ' + lastRenew)
+          : h('div', { className: 'hint', style: { marginTop: '4px' } },
+              '到期 ' + (expiry.state === 'unknown' ? '未知' : expiry.text) + ' · 上次续期 ' + lastRenew),
+        p.tokenRenewError
+          ? h('div', { className: 'hint', style: { marginTop: '2px', color: 'var(--danger)', wordBreak: 'break-all' } }, '上次失败：' + p.tokenRenewError)
+          : null,
+        monitorTokenSessionWarning(p)
+          ? h('div', { className: 'hint', style: { marginTop: '2px', color: 'var(--danger)' } }, '此站只能撑到过期，无法自动续期——补导一次完整登录响应（含 refresh_token）')
+          : null)),
+      badge.rootCause
+        ? section('为什么不能永久自动（根因）',
+          h('div', { style: { color: 'var(--manual)' } }, badge.rootCause.text))
+        : null,
+      p.longTerm && p.longTerm.action
+        ? section('怎么做就能变绿', h('div', { style: { color: 'var(--accent)' } }, p.longTerm.action))
+        : null,
+      (lines.length || monitorRenewChainSummary(chain))
+        ? section('续期链结果' + (chain && chain.at ? ' · ' + monitorStamp(chain.at) : ''),
+          h('div', null,
+            h('div', { style: { color: chain && chain.final === 'renewed' ? 'var(--accent)' : 'var(--manual)' } }, monitorRenewChainSummary(chain)),
+            h('details', { style: { marginTop: '4px' } },
+              h('summary', { className: 'hint' }, '每步明细（' + lines.length + '）'),
+              lines.map(function (line) {
+                return h('div', { className: 'hint', key: line, style: { whiteSpace: 'pre-wrap' } }, line)
+              }))))
+        : null,
+      badge.note ? section('校验说明', h('div', { className: 'hint' }, badge.note)) : null,
+      evidence ? section('探测依据', h('div', { className: 'hint' }, evidence)) : null,
+      h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: '8px', marginTop: '4px' } },
+        h('button', { type: 'button', className: 'ghost tiny', disabled: props.testBusy, onClick: actions.testRenew }, props.testBusy ? '测试中…' : '测试续期'),
+        h('button', { type: 'button', className: 'ghost tiny', disabled: props.chainBusy, onClick: actions.renewChain }, props.chainBusy ? '续期中…' : '重新尝试全链'),
+        h('button', { type: 'button', className: 'ghost tiny', disabled: props.probeBusy, onClick: actions.probe }, props.probeBusy ? '检测中…' : '重新检测（深探）'),
+        h('button', { type: 'button', className: 'ghost tiny', onClick: function () { if (actions.openLogin) actions.openLogin('account') } }, '账号登录'),
+        h('button', { type: 'button', className: 'ghost tiny', onClick: function () { if (actions.openLogin) actions.openLogin('import') } }, '导入登录响应'),
+        h('button', { type: 'button', className: 'ghost tiny', onClick: function () { if (actions.openLogin) actions.openLogin('long') } }, '长期令牌'))))
+  )
+}
+
 /**
  * 每个站一张「长期验证」卡：能不能长期自动续、什么时候到期、上次续期结果与错误原文。
  * 只读展示 + 一个「测试续期」（只测 refresh，不触发账号登录，不会撞人机验证）。
@@ -277,6 +376,9 @@ function MonitorTokenCard(props) {
   var chainPair = React.useState(false)
   var chainBusy = chainPair[0]
   var setChainBusy = chainPair[1]
+  var detailPair = React.useState(false)
+  var detailOpen = detailPair[0]
+  var setDetailOpen = detailPair[1]
 
   // 「重新尝试全链」：依次试账号登录 / refresh / 重读 Chrome / 长期令牌 / 只读校验
   function renewChainNow() {
@@ -351,126 +453,78 @@ function MonitorTokenCard(props) {
     })
   }
 
-  var lastRenew = p.tokenRenewedAt
-    ? monitorAgo(p.tokenRenewedAt) + (p.tokenRenewMethod ? ' · ' + p.tokenRenewMethod : '')
-    : '还没记录'
-  var renewState = p.tokenRenewError ? '失败' : p.tokenRenewedAt ? '成功' : '—'
+  var longTermBadge = monitorLongTerm(p)
+  var hasToken = Boolean(p.hasAdminToken)
+  // 一句话短原因（≤30 字）：错误原文、根因全文都在详情弹窗里
+  var shortReason = p.tokenRenewError
+    ? '上次续期失败'
+    : warning
+      ? '此站只能撑到过期'
+      : monitorLongTermShortReason(p)
+  var reasonTitle = p.tokenRenewError || (warning ? '此站只能撑到过期，无法自动续期：点「详情」看怎么补' : (longTermBadge.reason || ''))
 
-  return h(
-    'div',
-    { className: 'token-card' + (warning ? ' is-warn' : '') + (expiry.state === 'expired' ? ' is-expired' : '') },
-    h(
-      'div',
-      { className: 'token-card-head' },
-      h('b', null, '长期验证'),
+  // 卡片只有一行：状态徽章 + 到期 + 档位 + 短原因 + 4 个动作
+  return h('div', { className: 'token-card' + (warning ? ' is-warn' : '') + (expiry.state === 'expired' ? ' is-expired' : '') },
+    h('div', { className: 'token-card-line' },
+      h('span', { className: 'token-card-label' }, '长期验证'),
+      h('span', {
+        className: 'badge ' + (hasToken ? '' : 'warn'),
+        title: hasToken ? '已填站点后台令牌（尾号 ' + String(p.adminTokenTail || '----') + '）' : '还没有站点后台令牌',
+      }, hasToken ? '已填' : '未填'),
       h('span', { className: 'badge ' + renewal.cls, title: renewal.hint }, renewal.label),
-      h('span', { className: 'badge ' + expiry.cls, title: '站点后台令牌到期时间' }, '到期 ' + expiry.label),
+      h('span', { className: 'badge ' + expiry.cls, title: '站点后台令牌到期时间' }, expiry.label),
+      h('span', { className: 'token-card-when' }, '到期 ' + (expiry.state === 'unknown' ? '未知' : expiry.text)),
+      h('button', {
+        type: 'button',
+        className: 'badge ' + longTermBadge.cls,
+        style: { border: 0, cursor: 'pointer' },
+        title: '点开看详情：根因、怎么变绿、续期链每步',
+        onClick: function () { setDetailOpen(true) },
+      }, longTermBadge.label),
+      h('span', { className: 'token-card-reason', title: reasonTitle }, shortReason),
       h('span', { className: 'grow' }),
-      h(
-        'button',
-        {
-          type: 'button',
-          className: 'ghost tiny',
-          disabled: busy,
-          title: '只测 refresh：不触发账号登录，不会撞人机验证；失败不会覆盖现有令牌',
-          onClick: testRenew,
-        },
-        busy ? '测试中…' : '测试续期',
-      ),
-    ),
-    h(
-      'div',
-      { className: 'token-card-meta' },
-      '到期 ' + (expiry.state === 'unknown' ? '未知' : expiry.text),
-      ' · 上次续期 ' + lastRenew + '（' + renewState + '）',
-    ),
-    h('p', { className: 'token-card-meta', title: '真正长期 = 有账号密码可自动重登，或 Chrome 登录态可静默同步' },
-      '长期验证：', h('span', { className: 'badge ' + monitorLongTerm(p).cls }, monitorLongTerm(p).label),
-      monitorLongTerm(p).reason ? ' · ' + monitorLongTerm(p).reason : '',
-      h('button', {
-        type: 'button',
-        className: 'ghost tiny',
-        disabled: probeBusy,
-        title: '真跑一次 refresh→账号登录（会发请求，可能触发验证码风控），结果如实记下',
-        onClick: probeNow,
-      }, probeBusy ? '检测中…' : '重新检测')),
-    h('p', { className: 'token-card-meta' },
-      h('button', {
-        type: 'button',
-        className: 'ghost tiny',
-        disabled: chainBusy,
-        title: '依次试：账号登录 → refresh → 重读 Chrome 登录态 → 长期令牌 → 只读校验；任一步成功就顺延',
-        onClick: renewChainNow,
-      }, chainBusy ? '续期中…' : '重新尝试全链'),
-      monitorRenewChainSummary(p.renewChain)
-        ? ' ' + monitorRenewChainSummary(p.renewChain) + (p.renewChain.at ? ' · ' + monitorStamp(p.renewChain.at) : '')
-        : ''),
-    monitorRenewChainLines(p.renewChain).map(function (line) {
-      return h('p', { className: 'token-card-meta', key: line, style: { color: 'var(--faint)' } }, line)
-    }),
-    monitorRootCauseText(p)
-      ? h('p', { className: 'token-card-meta', style: { color: 'var(--manual)' }, title: '为什么这一站还不能永久自动：卡在链条的哪一环' }, '根因：' + monitorRootCauseText(p))
-      : null,
-    p.longTerm && p.longTerm.action
-      ? h('p', { className: 'token-card-meta', style: { color: 'var(--accent)' } }, '怎么变绿：' + p.longTerm.action)
-      : null,
-    monitorLongTerm(p).note
-      ? h('p', { className: 'token-card-meta', style: { color: 'var(--faint)' } }, monitorLongTerm(p).note)
-      : null,
-    monitorLongTermEvidence(p.longTermProbe)
-      ? h('p', { className: 'token-card-meta', style: { color: 'var(--faint)' } }, '依据：' + monitorLongTermEvidence(p.longTermProbe))
-      : null,
-    monitorTokenDeadline(p)
-      ? h('p', {
-          className: monitorTokenDeadline(p).danger ? 'token-card-warn' : 'token-card-meta',
-          title: '能自动续期的站，到期日会自动往后推；不能自动续的才是必须重登的硬截止',
-        }, monitorTokenDeadline(p).text)
-      : null,
-    h(
-      'div',
-      { className: 'token-card-meta' },
-      '浏览器自动同步：' + syncLabel,
       h('button', {
         type: 'button',
         className: 'ghost tiny',
         disabled: syncBusy,
-        title: '让网关读取本机 Chrome 的 Local Storage，把该站登录态静默导入（只读，不外发）',
+        title: '浏览器自动同步：' + syncLabel,
         onClick: syncFromBrowser,
-      }, syncBusy ? '同步中…' : '立即同步'),
-    ),
-    p.tokenRenewError
-      ? h('p', { className: 'token-card-err', title: p.tokenRenewError }, '上次失败：' + p.tokenRenewError)
-      : null,
-    warning
-      ? h('p', { className: 'token-card-warn' }, '此站只能撑到过期，无法自动续期——补导一次完整登录响应（含 refresh_token）即可长期自动续。')
-      : null,
-    advice
-      ? h(
-          'div',
-          { className: 'token-card-actions' },
-          advice.key === 'generate-token' && (p.siteUrl || p.baseUrl)
-            ? h('a', {
-                className: 'ghost tiny',
-                href: String(p.siteUrl || p.baseUrl),
-                target: '_blank',
-                rel: 'noopener noreferrer',
-                title: advice.tip,
-              }, advice.label)
-            : h(
-                'button',
-                {
-                  type: 'button',
-                  className: 'ghost tiny',
-                  title: advice.tip,
-                  onClick: function () { if (ctx.togglePane) ctx.togglePane(p.id, 'login') },
-                },
-                advice.label,
-              ),
-          h('span', { className: 'hint', style: { margin: 0 } }, advice.tip),
-        )
-      : null,
+      }, syncBusy ? '同步中…' : '浏览器自动同步'),
+      h('button', {
+        type: 'button',
+        className: 'ghost tiny',
+        title: '填 / 重新导入站点后台凭据（账号密码、登录响应、长期令牌）',
+        onClick: function () { if (ctx.openLogin) ctx.openLogin(p.id, 'account'); else if (ctx.togglePane) ctx.togglePane(p.id, 'login') },
+      }, '更换'),
+      h('button', {
+        type: 'button',
+        className: 'ghost tiny',
+        disabled: busy,
+        title: '只测 refresh：不触发账号登录，不会撞人机验证；失败不会覆盖现有令牌',
+        onClick: testRenew,
+      }, busy ? '测试中…' : '测试续期'),
+      h('button', { type: 'button', className: 'ghost tiny', onClick: function () { setDetailOpen(true) } }, '详情')),
     result
       ? h('p', { className: 'msg-line ' + (result.ok ? 'is-ok' : 'is-err'), role: result.ok ? 'status' : 'alert' }, result.text)
+      : null,
+    detailOpen
+      ? h(MonitorTokenDetail, {
+          provider: p,
+          testBusy: busy,
+          chainBusy: chainBusy,
+          probeBusy: probeBusy,
+          onClose: function () { setDetailOpen(false) },
+          actions: {
+            testRenew: testRenew,
+            renewChain: renewChainNow,
+            probe: probeNow,
+            openLogin: function (tab) {
+              setDetailOpen(false)
+              if (ctx.openLogin) ctx.openLogin(p.id, tab || 'account')
+              else if (ctx.togglePane) ctx.togglePane(p.id, 'login')
+            },
+          },
+        })
       : null,
   )
 }
@@ -1660,7 +1714,9 @@ function monitorSiteCard(view, ctx) {
           },
         }, '全部恢复为站点值')))) : null
 
-  var loginPane = pane === 'login' ? h(MonitorLoginForm, { providerId: id, name: name, ctx: ctx }) : null
+  var loginPane = pane === 'login'
+    ? h(MonitorLoginForm, { providerId: id, name: name, ctx: ctx, tab: (ctx.loginTab && ctx.loginTab[id]) || 'account' })
+    : null
 
   var pickPane = pane === 'pick' ? h(MonitorGroupPickPane, { providerId: id, name: name, ctx: ctx }) : null
 
@@ -1767,6 +1823,14 @@ function monitorSiteCard(view, ctx) {
 function MonitorLoginForm(props) {
   var providerId = props.providerId
   var ctx = props.ctx
+  // 三个分区：账号密码 / 导入登录响应 / 长期令牌——详情弹窗的入口直接落到对应分区
+  var sectionPair = React.useState(props.tab || 'account')
+  var section = sectionPair[0]
+  var setSection = sectionPair[1]
+  React.useEffect(function () {
+    if (props.tab) setSection(props.tab)
+  }, [props.tab])
+
   var userPair = React.useState('')
   var user = userPair[0]
   var setUser = userPair[1]
@@ -1780,8 +1844,33 @@ function MonitorLoginForm(props) {
   var err = errPair[0]
   var setErr = errPair[1]
 
-  function errText(err) {
-    return err && typeof err === 'object' && err.message ? err.message : String(err || '未知错误')
+  var sessPair = React.useState('')
+  var sessText = sessPair[0]
+  var setSessText = sessPair[1]
+  var importPair = React.useState(false)
+  var importBusy = importPair[0]
+  var setImportBusy = importPair[1]
+  var importErrPair = React.useState('')
+  var importErr = importErrPair[0]
+  var setImportErr = importErrPair[1]
+
+  var longPair = React.useState(false)
+  var longBusy = longPair[0]
+  var setLongBusy = longPair[1]
+  var longErrPair = React.useState('')
+  var longErr = longErrPair[0]
+  var setLongErr = longErrPair[1]
+
+  function errText(value) {
+    return value && typeof value === 'object' && value.message ? value.message : String(value || '未知错误')
+  }
+
+  /** 登录成功：立刻跑一次续期链，让档位/到期跟着变（不然要等下一轮调度）。 */
+  function afterLoginSuccess() {
+    if (typeof ctx.reload === 'function') ctx.reload()
+    writeOp('POST', '/api/providers/' + encodeURIComponent(providerId) + '/renew-chain', {}).then(function () {
+      if (typeof ctx.reload === 'function') ctx.reload()
+    }).catch(function () {})
   }
 
   function submit() {
@@ -1793,10 +1882,25 @@ function MonitorLoginForm(props) {
     setBusy(true)
     setErr('')
     function attempt(confirmUnknown) {
-      return writeOp('POST', '/api/providers/' + encodeURIComponent(providerId) + '/login', {
+      // 站点慢/不响应时不能让按钮永远停在「登录中」：20 秒没有结果就当超时失败
+      var timer = null
+      var request = writeOp('POST', '/api/providers/' + encodeURIComponent(providerId) + '/login', {
         user: user.trim(),
         password: pass,
         ...(confirmUnknown ? { confirmUnknown: true } : {}),
+      })
+      var timeout = new Promise(function (resolve) {
+        timer = setTimeout(function () {
+          resolve({ ok: false, error: '请求超时：20 秒没有响应（站点慢或不可达）。若稍后其实成功了，刷新面板即可看到；没成功请重试，或改用「导入登录响应」' })
+        }, 20000)
+      })
+      return Promise.race([request, timeout]).then(function (res) {
+        // 无论先到的是请求还是超时，都清掉计时器，别让它继续挂着
+        if (timer) { clearTimeout(timer); timer = null }
+        return res
+      }, function (error) {
+        if (timer) { clearTimeout(timer); timer = null }
+        throw error
       })
     }
     function finish(res) {
@@ -1804,19 +1908,23 @@ function MonitorLoginForm(props) {
       if (res && res.ok) {
         var lr = (res.summary && res.summary.loginResult) || {}
         var label = lr.via === 'sub2api' ? 'Sub2API' : lr.via === 'oneapi' ? 'OneAPI/NewAPI' : String(lr.via || lr.kind || '未知系别')
-        ctx.notify('登录成功 · 识别为 ' + label + '，令牌已自动获取并开始续期')
+        ctx.notify('登录成功 · 识别为 ' + label + '，正在跑一次续期链')
         setPass('')
-        ctx.togglePane(providerId, 'login')
-        if (typeof ctx.reload === 'function') ctx.reload()
+        afterLoginSuccess()
       } else {
         setErr('登录失败：' + errText(res && res.error))
       }
+    }
+    function fail(error) {
+      // 无论抛错/超时/取消，按钮都要恢复可点，错误要看得见
+      setBusy(false)
+      setErr('登录失败：' + errText(error))
     }
     attempt(false).then(function (res) {
       var errObj = res && res.error && typeof res.error === 'object' ? res.error : null
       if (res && !res.ok && res.status === 409 && errObj && errObj.needConfirm) {
         if (window.confirm(String(errObj.message || '识别不出站点系别。继续会向站点发送一次试探登录，继续吗？'))) {
-          attempt(true).then(finish)
+          attempt(true).then(finish).catch(fail)
         } else {
           setBusy(false)
           setErr('已取消：没有向站点发送登录试探。')
@@ -1824,10 +1932,69 @@ function MonitorLoginForm(props) {
         return
       }
       finish(res)
+    }).catch(fail)
+  }
+
+  /** 导入登录响应：整段 JSON（含 access_token / refresh_token）交给后端解析校验。 */
+  function doImportSession() {
+    if (importBusy) return
+    var text = String(sessText || '').trim()
+    if (!text) {
+      setImportErr('把浏览器里 /api/v1/auth/login 的 Response 整段粘进来')
+      return
+    }
+    setImportBusy(true)
+    setImportErr('')
+    writeOp('POST', '/api/providers/' + encodeURIComponent(providerId) + '/import-session', { session: text }).then(function (res) {
+      setImportBusy(false)
+      if (res && res.ok) {
+        ctx.notify('已导入登录响应：令牌与 refresh 已更新，开始自动续期')
+        setSessText('')
+        afterLoginSuccess()
+      } else {
+        setImportErr('导入失败：' + errText(res && res.error))
+      }
+    }).catch(function (error) {
+      setImportBusy(false)
+      setImportErr('导入失败：' + errText(error))
     })
   }
 
-  return h('div', { className: 'prov-detail', 'data-pane': 'login' },
+  /** 长期令牌（one-api / new-api 的 /api/user/token）：会替换旧管理令牌，先确认。 */
+  function doLongLived() {
+    if (longBusy) return
+    var ask = typeof window !== 'undefined' && window.confirm ? window.confirm : null
+    if (ask && !ask('生成长期令牌会让该账号旧的管理令牌失效，正在用旧令牌的客户端要换新的。继续？')) {
+      setLongErr('已取消：没有生成新令牌。')
+      return
+    }
+    setLongBusy(true)
+    setLongErr('')
+    writeOp('POST', '/api/providers/' + encodeURIComponent(providerId) + '/long-lived-token', { confirmReplace: true }).then(function (res) {
+      setLongBusy(false)
+      if (res && res.ok) {
+        ctx.notify('长期令牌已生成并写入本站')
+        afterLoginSuccess()
+      } else {
+        setLongErr('生成失败：' + errText(res && res.error))
+      }
+    }).catch(function (error) {
+      setLongBusy(false)
+      setLongErr('生成失败：' + errText(error))
+    })
+  }
+
+  function tabBtn(id, label) {
+    return h('button', {
+      key: id,
+      type: 'button',
+      className: section === id ? 'is-on' : '',
+      onClick: function () { setSection(id) },
+      style: { border: 0 },
+    }, label)
+  }
+
+  var accountBlock = h('div', null,
     h('div', { className: 'inline-form' },
       h('input', {
         type: 'text',
@@ -1845,10 +2012,45 @@ function MonitorLoginForm(props) {
         onChange: function (event) { setPass(event.target.value) },
         onKeyDown: function (event) { if (event.key === 'Enter') submit() },
       }),
-      h('button', { type: 'button', className: 'primary', disabled: busy, onClick: submit }, busy ? '登录中…' : '登录')),
+      h('button', { type: 'button', className: 'primary', disabled: busy, onClick: submit }, busy ? '登录中…' : '登录并启用续期')),
     err ? h('p', { className: 'hint', style: { color: 'var(--danger)' } }, err) : null,
     h('p', { className: 'hint', style: { margin: '8px 0 0' } },
       '用站点后台的登录凭据（不是 API Key）。登录成功后令牌自动获取并续期；系别识别不出时会先征求你的同意再试探。'))
+
+  var importBlock = h('div', null,
+    h('p', { className: 'hint', style: { margin: '0 0 8px' } },
+      '浏览器登录站点后，F12 → Network → 找 ',
+      h('code', null, '/api/v1/auth/login'),
+      ' 的 Response，整段复制粘进来。带 refresh_token 的那种才能长期自动续；只贴 access_token 只能撑到过期。'),
+    h('textarea', {
+      className: 'diagnose-text',
+      rows: 6,
+      placeholder: '{ "access_token": "...", "refresh_token": "...", ... }',
+      value: sessText,
+      disabled: importBusy,
+      onChange: function (event) { setSessText(event.target.value) },
+    }),
+    importErr ? h('p', { className: 'hint', style: { color: 'var(--danger)' } }, importErr) : null,
+    h('div', { style: { display: 'flex', gap: '8px', marginTop: '8px' } },
+      h('button', { type: 'button', className: 'primary', disabled: importBusy, onClick: doImportSession }, importBusy ? '导入中…' : '导入登录响应'),
+      h('span', { className: 'hint', style: { margin: 0 } }, '导入后会立刻校验一次，失败会写明原因')))
+
+  var longBlock = h('div', null,
+    h('p', { className: 'hint', style: { margin: '0 0 8px' } },
+      '给 one-api / new-api 站：在站点后台 ',
+      h('code', null, '/api/user/token'),
+      ' 生成一把长期令牌，然后点下面的按钮让网关生成并写入。',
+      h('br'),
+      '注意：生成会让该账号旧的「系统访问令牌」失效，正在用旧令牌的客户端要换新的。'),
+    longErr ? h('p', { className: 'hint', style: { color: 'var(--danger)' } }, longErr) : null,
+    h('button', { type: 'button', className: 'primary', disabled: longBusy, onClick: doLongLived }, longBusy ? '生成中…' : '生成长期令牌并写入'))
+
+  return h('div', { className: 'prov-detail', 'data-pane': 'login' },
+    h('div', { className: 'seg seg-mini', style: { marginBottom: '8px' } },
+      tabBtn('account', '账号密码'),
+      tabBtn('import', '导入登录响应'),
+      tabBtn('long', '长期令牌')),
+    section === 'account' ? accountBlock : section === 'import' ? importBlock : longBlock)
 }
 
 // ── 主视图 ────────────────────────────────────────────────────
@@ -1876,6 +2078,10 @@ function MonitorView(props) {
   var panePair = React.useState({})
   var panes = panePair[0]
   var setPanes = panePair[1]
+  // 登录窗格里的三个分区：账号密码 / 导入登录响应 / 长期令牌（详情弹窗的入口要能直达）
+  var loginTabPair = React.useState({})
+  var loginTab = loginTabPair[0]
+  var setLoginTab = loginTabPair[1]
   var groupPair = React.useState({})
   var groupOpen = groupPair[0]
   var setGroupOpen = groupPair[1]
@@ -2107,6 +2313,15 @@ function MonitorView(props) {
     busy: busy, panes: panes, groupOpen: groupOpen, limit: limit,
     run: run, notify: notify, togglePane: togglePane, toggleGroups: toggleGroups,
     reload: reload, offers: offers, moveProvider: moveProvider,
+    loginTab: loginTab,
+    openLogin: function (id, tab) {
+      var nextPanes = Object.assign({}, panes)
+      nextPanes[id] = 'login'
+      setPanes(nextPanes)
+      var nextTabs = Object.assign({}, loginTab)
+      nextTabs[id] = tab || 'account'
+      setLoginTab(nextTabs)
+    },
   }
 
   var syncNumber = function (key, placeholder, title) {

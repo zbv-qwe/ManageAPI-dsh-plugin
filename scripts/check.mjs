@@ -1998,32 +1998,40 @@ try {
       if (c1.includes('长期验证') && c1.includes('测试续期') && c1.includes('自动刷新') && c1.includes('已过期')) {
         ok('长期验证卡：自动刷新徽章 + 已过期红标 + 测试续期按钮')
       } else fail('长期验证卡基础', c1.slice(0, 260))
-      if (c1.includes('上次失败：连接失败（UND_ERR_SOCKET）')) ok('卡片显示上次续期错误原文（不截断成「失败」）')
-      else fail('错误原文', c1.slice(0, 260))
-      if (c2.includes('仅手动') && c2.includes('此站只能撑到过期，无法自动续期') && c2.includes('导入完整登录响应（含 refresh_token）')) {
-        ok('会话导入站：仅手动 + 红字「只能撑到过期」+ 补导登录响应引导')
+      if (c1.includes('上次续期失败') && c1.includes('详情')) ok('卡片不再内联错误原文，只指向「详情」')
+      else fail('错误原文收进详情', c1.slice(0, 260))
+      if (c2.includes('需手动') && c2.includes('此站只能撑到过期') && c2.includes('详情')) {
+        ok('会话导入站：卡片只留一句「只能撑到过期」+ 详情入口')
       } else fail('会话站卡', c2.slice(0, 300))
-      if (c3.includes('去站点后台生成长期令牌')) ok('new-api 站给「生成长期令牌」引导')
-      else fail('new-api 引导', c3.slice(0, 240))
+      if (c3.includes('更换') && textOf(internals.MonitorTokenDetail({ provider: p3, onClose() {}, actions: {} })).includes('长期令牌')) {
+        ok('new-api 站：卡片给「更换」，详情里有「长期令牌」入口')
+      } else fail('new-api 引导', c3.slice(0, 240))
       // 根因 + 橙色档：半自动/需手动必须说清「卡在哪一环」，长期自动不说
       const pMan = { ...p2, longTerm: { tier: 'manual', reason: 'Chrome 登录态已失效，请重新登录该站', rootCause: { code: 'browser-session-invalid', text: 'Chrome 里那份登录态已失效（401），且没有账号密码/refresh 可以自动重登' }, action: '手动重新登录一次（或在 Chrome 登录后点「重新尝试全链」），拿到可续期凭据即变绿', note: null } }
       const pAuto = { ...p3, longTerm: { tier: 'auto', reason: '有账号密码，可自动重登', rootCause: null, note: null } }
       const pCond = { ...p1, longTerm: { tier: 'conditional', reason: '只存了 refresh_token，失效后需手动', rootCause: { code: 'refresh-only', text: '站点只发了短期 refresh_token、没有账号密码' }, note: null } }
-      const pUnv = { ...p1, longTerm: { tier: 'auto', reason: 'Chrome 有登录态（校验超时/限流，未验证）', rootCause: null, note: '校验未完成（超时/限流），未验证——按不降级处理' } }
+      const pUnv = { ...p1, tokenRenewError: '', longTerm: { tier: 'auto', reason: 'Chrome 有登录态（校验超时/限流，未验证）', rootCause: null, note: '校验未完成（超时/限流），未验证——按不降级处理' } }
       const cMan = cardOf(pMan)
       const cAuto = cardOf(pAuto)
       const cCond = cardOf(pCond)
       const cUnv = cardOf(pUnv)
-      if (cMan.includes('根因：Chrome 里那份登录态已失效（401）')) ok('需手动卡显示根因（为什么不能全自动）')
-      else fail('需手动根因行', cMan.slice(0, 320))
-      if (cCond.includes('根因：站点只发了短期 refresh_token')) ok('半自动卡也显示根因')
-      else fail('半自动根因行', cCond.slice(0, 320))
-      if (!cAuto.includes('根因：')) ok('长期自动卡不显示根因（能自动就别拿理由烦用户）')
-      else fail('auto 不该有根因行', cAuto.slice(0, 320))
-      if (cMan.includes('怎么变绿：手动重新登录一次')) ok('黄/橙卡写清「做哪一次动作就能变绿」')
-      else fail('怎么变绿一行', cMan.slice(0, 360))
-      if (!cAuto.includes('怎么变绿：')) ok('绿卡不写「怎么变绿」（它已经不用碰）')
-      else fail('绿卡不该有怎么变绿', cAuto.slice(0, 320))
+      const detailOf = (prov) => textOf(internals.MonitorTokenDetail({ provider: prov, onClose() {}, actions: {} })).replace(/\s+/g, ' ')
+      const dMan = detailOf(pMan)
+      const dCond = detailOf(pCond)
+      const dAuto = detailOf(pAuto)
+      if (dMan.includes('为什么不能永久自动（根因）') && dMan.includes('Chrome 里那份登录态已失效（401）')) {
+        ok('详情弹窗里分区显示根因全文（为什么不能自动）')
+      } else fail('需手动根因', dMan.slice(0, 320))
+      if (dCond.includes('为什么不能永久自动（根因）') && dCond.includes('站点只发了短期 refresh_token')) ok('半自动站弹窗也显示根因')
+      else fail('半自动根因', dCond.slice(0, 320))
+      if (!cMan.includes('根因：')) ok('卡片里不再内联根因全文（只留一句短原因）')
+      else fail('卡片仍内联根因', cMan.slice(0, 240))
+      if (!dAuto.includes('为什么不能永久自动（根因）')) ok('长期自动弹窗不显示根因（能自动就别拿理由烦用户）')
+      else fail('auto 不该有根因', dAuto.slice(0, 320))
+      if (dMan.includes('怎么做就能变绿') && dMan.includes('手动重新登录一次')) ok('黄/橙弹窗写清「做哪一次动作就能变绿」')
+      else fail('怎么变绿', dMan.slice(0, 400))
+      if (!dAuto.includes('怎么做就能变绿')) ok('绿站弹窗不写「怎么做就能变绿」（它已经不用碰）')
+      else fail('绿站不该有怎么变绿', dAuto.slice(0, 320))
       if (cUnv.includes('未验证') && !cUnv.includes('根因：')) ok('校验超时/限流：如实标「未验证」，不降档也不编根因')
       else fail('未验证标注', cUnv.slice(0, 320))
       {
@@ -2035,17 +2043,22 @@ try {
       // 续期链：按钮 + 每步结果 + 失败卡在哪
       const pChain = { ...p2, renewChain: { at: '2026-12-06T05:00:00Z', final: 'failed', method: null, expiresAt: null, error: null, steps: [{ name: '账号密码登录', ok: false, error: '被验证码拦：ALTCHA' }, { name: 'refresh 刷新', ok: false, error: 'invalid refresh token' }] } }
       const cChain = cardOf(pChain)
-      if (cChain.includes('重新尝试全链')) ok('长期验证卡有「重新尝试全链」按钮')
-      else fail('全链按钮', cChain.slice(0, 300))
-      if (cChain.includes('全链失败，卡在：')) ok('全链结果写「卡在哪一步」，不是一句「失败了」')
-      else fail('全链结果文案', cChain.slice(0, 300))
-      if (cChain.includes('✗ 账号密码登录') && cChain.includes('✗ refresh 刷新')) ok('每步 ✓/✗ 与失败原文都显示')
-      else fail('每步结果', cChain.slice(0, 360))
+      {
+        const dChain = (() => { const fn = internals.MonitorTokenDetail; return textOf(fn({ provider: pChain, onClose() {}, actions: {} })).replace(/\s+/g, ' ') })()
+        if (dChain.includes('重新尝试全链') && dChain.includes('测试续期')) ok('详情弹窗里有「测试续期 / 重新尝试全链」')
+        else fail('弹窗按钮', dChain.slice(0, 300))
+        if (dChain.includes('全链失败，卡在：')) ok('弹窗写清「卡在哪一步」，不是一句「失败了」')
+        else fail('全链结果文案', dChain.slice(0, 320))
+        if (dChain.includes('✗ 账号密码登录') && dChain.includes('✗ refresh 刷新')) ok('弹窗里每步 ✓/✗ 与失败原文都在')
+        else fail('每步结果', dChain.slice(0, 360))
+        if (!cChain.includes('✗ 账号密码登录')) ok('卡片里不再堆续期链每步（收进弹窗）')
+        else fail('卡片仍堆每步', cChain.slice(0, 300))
+      }
       {
         const pOk = { ...p3, renewChain: { at: '2026-12-06T05:00:00Z', final: 'renewed', method: 'login', expiresAt: '2026-12-09T00:00:00Z', steps: [{ name: '账号密码登录', ok: true, error: null }] } }
-        const cOk = cardOf(pOk)
-        if (cOk.includes('已自动续期到') && cOk.includes('账号登录')) ok('成功时写「已自动续期到 X（方法）」')
-        else fail('成功文案', cOk.slice(0, 320))
+        const dOk = textOf(internals.MonitorTokenDetail({ provider: pOk, onClose() {}, actions: {} })).replace(/\s+/g, ' ')
+        if (dOk.includes('已自动续期到') && dOk.includes('账号登录')) ok('成功时弹窗写「已自动续期到 X（方法）」')
+        else fail('成功文案', dOk.slice(0, 320))
       }
       if (internals.monitorRenewChainSummary && internals.monitorRenewChainLines) ok('续期链渲染函数已导出（可单测）')
       else fail('链函数导出', 'missing')
@@ -2065,6 +2078,18 @@ try {
         } else fail('橙色档样式', 'theme.js 里没有 .badge.manual / --manual')
       }
       const monSrc = await readFile(join(root, 'src', 'parts', '10-monitor.js'), 'utf8')
+      // 登录按钮生命周期：不能因为请求挂住就永远停在「登录中」
+      {
+        const monSource = await readFile(join(root, 'src', 'parts', '10-monitor.js'), 'utf8')
+        const loginSrc = monSource.slice(monSource.indexOf('function MonitorLoginForm'), monSource.indexOf('function MonitorLoginForm') + 6000)
+        if (/\.catch\(fail\)/.test(loginSrc) && /setBusy\(false\)[\s\S]{0,80}setErr\('登录失败：'/.test(loginSrc)) {
+          ok('插件登录：任何失败/抛错都恢复按钮并显示原因（.catch(fail)）')
+        } else fail('插件登录恢复', '没找到 fail 分支')
+        if (/Promise\.race/.test(loginSrc) && /请求超时：20 秒/.test(loginSrc)) ok('插件登录：20 秒超时，不会永远转圈')
+        else fail('插件登录超时', '没有 Promise.race 超时')
+        if (/已取消：没有向站点发送登录试探/.test(loginSrc)) ok('插件登录：needConfirm 取消也有明确提示')
+        else fail('取消提示', '没找到取消文案')
+      }
       if (monSrc.includes("h(MonitorTokenCard, { provider: p, ctx: ctx })") && monSrc.includes("monitorTokenSummary(providers)")) {
         ok('站点卡里挂了长期验证卡，站点区顶部挂了总览')
       } else fail('长期验证挂载', 'missing MonitorTokenCard/summary in site card')
@@ -2081,6 +2106,85 @@ try {
       else fail('续期失败回传', JSON.stringify(slimFail))
     } catch (err) {
       fail('站点页长期验证', String(err && err.message ? err.message : err))
+    }
+
+    // ── 长期验证：真·一行摘要 + 更换/长期令牌入口 + 登录按钮生命周期 ──
+    try {
+      const monSrc = await readFile(join(root, 'src', 'parts', '10-monitor.js'), 'utf8')
+      const srcPkg = await readFile(join(root, 'lib', 'client.js'), 'utf8')
+      const ctxStub2 = { reload() {}, togglePane() {}, notify() {}, openLogin() {} }
+      const cardText = (prov) => textOf(internals.MonitorTokenCard({ provider: prov, ctx: ctxStub2 })).replace(/\s+/g, ' ')
+      const baseProv = { id: 'p1', kind: 'sub2api', hasAdminToken: true, adminTokenTail: 'G4o9', tokenRenewal: 'refresh', adminTokenExpiresAt: '2026-12-20T00:00:00Z', longTerm: { tier: 'auto', reason: 'refresh 实测可用', rootCause: null } }
+      const c = cardText(baseProv)
+      const cNoToken = cardText({ ...baseProv, hasAdminToken: false })
+
+      // 1) 一行摘要：不再有独立的「上次续期」「浏览器同步：…」元信息行
+      if (c.includes('已填') && c.includes('自动刷新') && c.includes('到期 12-20') && c.includes('长期自动') && c.includes('更换') && c.includes('测试续期') && c.includes('详情')) {
+        ok('卡片一行摘要：已填 + 自动刷新 + 到期 + 档位 + 更换 / 测试续期 / 详情')
+      } else fail('一行摘要元素', c.slice(0, 240))
+      if (!c.includes('上次续期') && !c.includes('浏览器自动同步：')) ok('卡片不再有「上次续期 / 浏览器同步：」元信息行（收进详情/按钮 title）')
+      else fail('卡片仍多行', c.slice(0, 240))
+      if (monSrc.includes("className: 'token-card-line'")) ok('卡片用 token-card-line 单行容器（nowrap + 省略号）')
+      else fail('单行容器', 'missing token-card-line')
+      if (cNoToken.includes('未填')) ok('没有令牌的站显示「未填」')
+      else fail('未填徽章', cNoToken.slice(0, 200))
+
+      // 2) 更换 → 账号登录分区；同步压成标题行小按钮
+      if (monSrc.includes("ctx.openLogin(p.id, 'account')") && monSrc.includes("title: '浏览器自动同步：' + syncLabel")) {
+        ok('「更换」直达账号登录分区；浏览器同步压成标题行小按钮（状态在 title）')
+      } else fail('更换/同步压缩', 'missing openLogin account or sync title')
+
+      // 3) 详情五个入口
+      const d = textOf(internals.MonitorTokenDetail({ provider: baseProv, onClose() {}, actions: {} })).replace(/\s+/g, ' ')
+      const entries = ['测试续期', '重新尝试全链', '账号登录', '导入登录响应', '长期令牌'].filter((x) => d.includes(x))
+      if (entries.length === 5) ok('详情弹窗有 5 个入口（测试续期 / 全链 / 账号登录 / 导入登录响应 / 长期令牌）')
+      else fail('详情入口', entries.join(','))
+
+      // 4) 到期只说一遍：有 tokenDeadline 时不再重复 expiresAt 那行
+      const pDeadline = { ...baseProv, tokenDeadline: { expiresAt: '2026-12-20T00:00:00Z', autoRenewable: true, level: 'ok' } }
+      const dDeadline = textOf(internals.MonitorTokenDetail({ provider: pDeadline, onClose() {}, actions: {} })).replace(/\s+/g, ' ')
+      if ((dDeadline.match(/到期/g) || []).length === 1 && dDeadline.includes('系统会自动续期')) {
+        ok('详情里到期只讲一遍（tokenDeadline 与 expiresAt 不再各来一行）')
+      } else fail('到期去重', dDeadline.slice(0, 300))
+
+      // 5) 登录按钮生命周期：超时清理 + 文案 + 成功后跑续期链
+      if (monSrc.includes('clearTimeout(timer)') && (monSrc.match(/clearTimeout\(timer\)/g) || []).length >= 2) {
+        ok('登录超时计时器会 clearTimeout（成功/失败两条路径都清）')
+      } else fail('clearTimeout', 'missing')
+      if (monSrc.includes('若稍后其实成功了，刷新面板即可看到')) ok('超时文案说明「稍后成功刷新即可看到」')
+      else fail('超时文案', 'missing')
+      if (monSrc.includes('afterLoginSuccess') && monSrc.includes("'/renew-chain'")) {
+        ok('登录/导入/长期令牌成功后触发 renew-chain（档位与到期立刻更新）')
+      } else fail('登录后续期链', 'missing renew-chain after login')
+      if (monSrc.includes('已取消：没有向站点发送登录试探')) ok('needConfirm 取消也恢复按钮并给提示')
+      else fail('needConfirm 取消', 'missing')
+
+      // 6) 登录窗格三个分区 + 两个新写入口白名单
+      if (monSrc.includes("tabBtn('import', '导入登录响应')") && monSrc.includes("tabBtn('long', '长期令牌')") && monSrc.includes("className: 'diagnose-text'")) {
+        ok('登录窗格含「账号密码 / 导入登录响应 / 长期令牌」三分区（粘贴框就位）')
+      } else fail('登录分区', 'missing tabs or textarea')
+      const { resolveWrite } = await import(pathToFileURL(join(root, 'lib', 'write-proxy.js')).href)
+      const r1 = resolveWrite('POST', '/api/providers/p1/import-session')
+      const r2 = resolveWrite('POST', '/api/providers/p1/long-lived-token')
+      if (r1 && r2) ok('白名单放行 import-session 与 long-lived-token', r1.name + ' / ' + r2.name)
+      else fail('白名单新入口', JSON.stringify({ r1, r2 }))
+
+      // 7) 登录窗格三分区渲染（tab 直达）
+      const loginCtx = { reload() {}, togglePane() {}, notify() {}, openLogin() {} }
+      const loginOf = (tab) => textOf(internals.MonitorLoginForm({ providerId: 'p1', ctx: loginCtx, tab: tab })).replace(/\s+/g, ' ')
+      const lAcc = loginOf('account')
+      const lImp = loginOf('import')
+      const lLong = loginOf('long')
+      if (lAcc.includes('账号密码') && lAcc.includes('登录并启用续期') && lImp.includes('导入登录响应') && lImp.includes('/api/v1/auth/login') && lLong.includes('生成长期令牌并写入')) {
+        ok('登录窗格三分区各自渲染（账号密码 / 导入登录响应 / 长期令牌）')
+      } else fail('登录三分区渲染', JSON.stringify({ lAcc: lAcc.slice(0, 80), lImp: lImp.slice(0, 80), lLong: lLong.slice(0, 80) }))
+
+      // 7) 包内字符串（merge 过才算数）
+      const pkgHas = ['长期验证', '更换', '浏览器自动同步', '导入登录响应', '长期令牌', 'MonitorTokenDetail', 'token-card-line'].filter((x) => srcPkg.includes(x))
+      if (pkgHas.length === 7) ok('包内（lib/client.js）已含新字符串', pkgHas.join(' / '))
+      else fail('包内字符串', pkgHas.join(' / '))
+    } catch (err) {
+      fail('长期验证一行摘要/入口/登录生命周期', String(err && err.message ? err.message : err))
     }
 
     // ── 全局样式收口：内联字号/圆角/间距不再写死，颜色走令牌 ──
