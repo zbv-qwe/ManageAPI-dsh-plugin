@@ -2302,10 +2302,13 @@ function MonitorLoginForm(props) {
         var fresh = res && res.ok ? findProviderInBody(res.body) : null
         var verdict = monitorBLoginVerdict(fresh, baseline)
         if (verdict.kind === 'captured') {
+          stopBLoginPoll()
           setBLoginPhase('captured')
+          setBLoginBusy(false)
           setPass('')
           setBLoginMsg('已在窗口里读到令牌并导入' + (verdict.expiresAt ? '（到期 ' + monitorStamp(verdict.expiresAt) + '）' : ''))
-          if (typeof ctx.reload === 'function') ctx.reload()
+          // 和 POST 成功那条同一个收工动作：收起表单 + 提示 + 余额同步
+          finishLoginSuccess(verdict.expiresAt)
           return
         }
         if (verdict.kind === 'failed' || verdict.kind === 'timeout') {
@@ -2404,6 +2407,18 @@ function MonitorLoginForm(props) {
   /** 成功后收起表单：用户要的是「登录成功就该收工」，留着框反而像没登上 */
   var formCollapsedRef = React.useRef(false)
 
+  /**
+   * 收工：刷新卡片 → 收起表单 → 一条轻提示 → 进余额同步。
+   * 两条成功路径（POST 直接 captured / 轮询发现已 captured）**必须都走这里**——
+   * 上一轮只在 POST 那条写了一遍，用户走「交人验证」时轮询成功没收框，框就一直留着。
+   */
+  function finishLoginSuccess(expiresAt) {
+    if (typeof ctx.reload === 'function') ctx.reload()
+    collapseLoginForm((provider && provider.name ? provider.name : '站点') + ' 登录成功，令牌已更新'
+      + (expiresAt ? '（到期 ' + monitorStamp(expiresAt) + '）' : ''))
+    startBalanceSync(String(provider && provider.quotaRemaining !== null && provider.quotaRemaining !== undefined ? provider.quotaRemaining : ''))
+  }
+
   function collapseLoginForm(reason) {
     if (formCollapsedRef.current) return
     formCollapsedRef.current = true
@@ -2423,10 +2438,8 @@ function MonitorLoginForm(props) {
       var exp = out.expiresAt || (out.chain && out.chain.expiresAt) || null
       setPass('')
       setBLoginMsg('已自动登录并导入' + (exp ? '（到期 ' + monitorStamp(exp) + '）' : '') + (out.chain && out.chain.method ? '；续期链：' + monitorRenewMethodLabel(out.chain.method) : '') + (out.closed === true ? '；后台浏览器已关闭' : ''))
-      if (typeof ctx.reload === 'function') ctx.reload()
-      // 真的成功才收工：收起表单 + 一条悬浮提示（失败/等验证一律不动）
-      collapseLoginForm((provider && provider.name ? provider.name : '站点') + ' 登录成功，令牌已更新' + (exp ? '（到期 ' + monitorStamp(exp) + '）' : ''))
-      startBalanceSync(baselineBalance)
+      // 真的成功才收工：与轮询成功那条同一出口
+      finishLoginSuccess(exp)
       return
     }
     if (phase === 'needs-manual') {

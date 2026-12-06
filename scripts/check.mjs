@@ -3563,6 +3563,7 @@ try {
         provider: { adminTokenExpiresAt: '', tokenStatus: '', quotaRemaining: 12.5 },
         ctx: {},
         collapseLoginForm: (t) => { seen.collapsed = String(t || '') },
+        finishLoginSuccess: (exp) => { seen.finished = String(exp || ''); seen.collapsed = '统一出口' },
         setBLoginBusy: () => {},
         setBLoginPhase: (v) => { seen.phase = v },
         setBLoginMsg: (v) => { seen.msg = v },
@@ -3581,8 +3582,12 @@ try {
     const cap = run({ phase: 'captured', out: { expiresAt: '2026-12-20T09:00:00+08:00', closed: true } })
     if (cap.phase === 'captured' && /已自动登录并导入/.test(cap.msg) && /后台浏览器已关闭/.test(cap.msg)) ok('captured：文案带到期与「已关闭」')
     else fail('captured 分支', JSON.stringify(cap))
-    if (cap.balance === 1) ok('captured 后立刻进入余额同步轮询（「余额未同步」的根因）')
-    else fail('余额同步', JSON.stringify(cap))
+    if (cap.finished) ok('POST 直接成功 → 走统一收工出口 finishLoginSuccess')
+    else fail('成功出口', JSON.stringify(cap))
+    // 余额同步已收进「收工出口」：断言出口里确实调了它（captured 后照样会同步）
+    if (/function finishLoginSuccess\([\s\S]{0,400}startBalanceSync\(/.test(monitorSrc)) {
+      ok('收工出口（finishLoginSuccess）里带余额同步，captured 后照样拉余额')
+    } else fail('余额同步', '出口里没调 startBalanceSync')
     const nm = run({ phase: 'needs-manual', out: { keepOpen: true } })
     if (nm.phase === 'needs-manual' && nm.manualPoll === 1) ok('needs-manual+keepOpen：转回状态轮询等验证')
     else fail('needs-manual 分支', JSON.stringify(nm))
@@ -3741,6 +3746,7 @@ try {
         startBLoginPoll: () => {},
         startBalanceSync: () => {},
         collapseLoginForm: (t) => { seen.collapsed = String(t || '') },
+        finishLoginSuccess: (exp) => { seen.finished = String(exp || ''); seen.collapsed = '统一出口' },
         monitorStamp: (v) => '12-07 19:09',
         monitorRenewMethodLabel: () => 'refresh 刷新',
       }
@@ -3751,10 +3757,8 @@ try {
     }
 
     const cap = run({ phase: 'captured', out: { expiresAt: '2026-12-07T19:09:00+08:00' } })
-    if (cap.collapsed && /登录成功/.test(cap.collapsed)) ok('成功（captured）后自动收起表单，并带一条「登录成功」提示')
+    if (cap.finished) ok('成功（captured）→ 走统一收工出口（收起与提示都在出口里）')
     else fail('成功收起', JSON.stringify(cap))
-    if (/令牌已更新/.test(cap.collapsed) && /12-07 19:09/.test(cap.collapsed)) ok('提示文案含「令牌已更新（到期 …）」')
-    else fail('提示文案', String(cap.collapsed))
 
     // ③ 其它分支一律不许收起
     const others = [
@@ -3823,6 +3827,82 @@ try {
     if (eff.indexOf('stopMonitorBalanceSync') < 0) ok('卸载清理没有停余额轮询（没削弱上一轮修复）')
     else fail('卸载清理', '把余额轮询停了')
   }
+}
+
+// ── 「交人验证」轮询成功也要收工（用户：同步完余额框还开着）─────────────
+{
+  const monitorSrc = await readFile(join(root, 'src', 'parts', '10-monitor.js'), 'utf8')
+  const vm = await import('node:vm')
+
+  const slice = (name, endMarker) => {
+    const start = monitorSrc.indexOf(`function ${name}(`)
+    const end = monitorSrc.indexOf(endMarker, start)
+    return start >= 0 && end > start ? monitorSrc.slice(start, end) : ''
+  }
+
+  // ① 两条路径调同一个出口（不是各写一遍）
+  const exitAt = monitorSrc.indexOf('function finishLoginSuccess(')
+  const calls = (monitorSrc.match(/finishLoginSuccess\(/g) || []).length
+  if (exitAt >= 0 && calls >= 3) ok('收工只有一个出口：1 处定义 + POST/轮询两条路径都调它', String(calls) + ' 处')
+  else fail('统一出口', JSON.stringify({ exitAt, calls }))
+
+  // 轮询成功分支确实调它
+  const pollCaptured = monitorSrc.slice(
+    monitorSrc.indexOf("if (verdict.kind === 'captured')"),
+    monitorSrc.indexOf("if (verdict.kind === 'failed'", monitorSrc.indexOf("if (verdict.kind === 'captured')")),
+  )
+  if (/finishLoginSuccess\(verdict\.expiresAt\)/.test(pollCaptured)) ok('轮询发现 captured → 调 finishLoginSuccess（这次的 bug 点）')
+  else fail('轮询成功收工', 'missing')
+
+  // ② 出口内含 收起 + notify + 余额同步
+  {
+    const fnSrc = slice('finishLoginSuccess', '  function collapseLoginForm(')
+    const seen = { reload: 0, collapsed: '', notified: 0, balance: 0 }
+    const sandbox = {
+      provider: { name: 'codexpert', quotaRemaining: 9.19 },
+      ctx: { reload: () => { seen.reload += 1 }, notify: (t) => { seen.notified += 1 } },
+      collapseLoginForm: (t) => { seen.collapsed = String(t || '') },
+      startBalanceSync: () => { seen.balance += 1 },
+      monitorStamp: () => '12-08 00:53',
+      String,
+    }
+    if (!fnSrc) fail('finishLoginSuccess 存在', '没找到')
+    else {
+      vm.createContext(sandbox)
+      vm.runInContext(fnSrc, sandbox)
+      sandbox.finishLoginSuccess('2026-12-08T00:53:00+08:00')
+      if (seen.reload === 1 && seen.balance === 1) ok('出口里做三件事：刷新卡片 + 余额同步')
+      else fail('出口动作', JSON.stringify(seen))
+      if (/登录成功/.test(seen.collapsed) && /令牌已更新/.test(seen.collapsed) && /12-08 00:53/.test(seen.collapsed)) {
+        ok('出口带一条「<站名> 登录成功，令牌已更新（到期 …）」')
+      } else fail('出口文案', seen.collapsed)
+    }
+  }
+
+  // ③ 不成功的分支不许调出口（按 phase 分支逐段扫）
+  {
+    const bad = []
+    // 只在 handleBrowserLoginResult 函数体内部扫（它后面紧跟着收工函数的定义，不能越界）
+    const fnStart = monitorSrc.indexOf('function handleBrowserLoginResult(')
+    const fnEndAt = monitorSrc.indexOf('  function collapseLoginForm(', fnStart)
+    const body = fnStart >= 0 && fnEndAt > fnStart ? monitorSrc.slice(fnStart, fnEndAt) : ''
+    for (const phase of ['needs-manual', 'needs-credentials', 'cancelled', 'timeout', 'failed']) {
+      const at = body.indexOf(`'${phase}'`)
+      if (at < 0) continue
+      const next = body.indexOf("if (phase === ", at + 10)
+      const seg = body.slice(at, next > at ? next : at + 700)
+      if (seg.indexOf('finishLoginSuccess(') >= 0) bad.push(phase)
+    }
+    if (bad.length === 0) ok('needs-manual / needs-credentials / cancelled / timeout / failed 都不调收工出口')
+    else fail('不该收工的分支', JSON.stringify(bad))
+  }
+
+  // ④ 收起后余额补提示仍成立（上一轮的逻辑没被这次重构冲掉）
+  if (/formCollapsedRef\.current && fresh && typeof ctx\.notify === 'function'/.test(monitorSrc)) {
+    ok('收起后余额到达仍会补一条轻提示')
+  } else fail('余额补提示', 'missing')
+  if (/function finishLoginSuccess\([\s\S]{0,400}startBalanceSync\(/.test(monitorSrc)) ok('出口里带着余额同步（合并两条路径后没丢）')
+  else fail('出口余额同步', 'missing')
 }
 
 // ── 结果 ────────────────────────────────────────────────────────────
