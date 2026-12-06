@@ -1977,13 +1977,13 @@ try {
 
       // 5) 顶部总览
       const sum = summary([
-        { tokenRenewal: 'refresh', adminTokenExpiresAt: '2026-12-20T00:00:00Z' },
-        { tokenRenewal: 'refresh', adminTokenExpiresAt: '2026-12-01T00:00:00Z' },
-        { tokenRenewal: null },
-        { tokenRenewal: 'login' },
+        { tokenRenewal: 'refresh', longTerm: { tier: 'auto' }, adminTokenExpiresAt: '2026-12-20T00:00:00Z' },
+        { tokenRenewal: 'refresh', longTerm: { tier: 'auto' }, adminTokenExpiresAt: '2026-12-01T00:00:00Z' },
+        { tokenRenewal: null, longTerm: { tier: 'manual' } },
+        { tokenRenewal: 'login', longTerm: { tier: 'conditional' } },
       ], now)
-      if (sum.total === 4 && sum.auto === 2 && sum.manual === 2 && sum.expired === 1) {
-        ok('总览：4 个站 → 2 可自动续 / 2 仅手动 / 1 已过期', JSON.stringify(sum))
+      if (sum.total === 4 && sum.auto === 2 && sum.conditional === 1 && sum.manual === 1 && sum.expired === 1) {
+        ok('总览：4 个站 → 2 长期自动 / 1 半自动 / 1 需手动（按 longTerm.tier 计数）', JSON.stringify(sum))
       } else fail('总览计数', JSON.stringify(sum))
 
       // 6) 渲染：长期验证卡（已过期 + 错误原文 + 会话红字 + 建议按钮 + 测试续期）
@@ -2005,6 +2005,39 @@ try {
       } else fail('会话站卡', c2.slice(0, 300))
       if (c3.includes('去站点后台生成长期令牌')) ok('new-api 站给「生成长期令牌」引导')
       else fail('new-api 引导', c3.slice(0, 240))
+      // 根因 + 橙色档：半自动/需手动必须说清「卡在哪一环」，长期自动不说
+      const pMan = { ...p2, longTerm: { tier: 'manual', reason: 'Chrome 登录态已失效，请重新登录该站', rootCause: { code: 'browser-session-invalid', text: 'Chrome 里那份登录态已失效（401），且没有账号密码/refresh 可以自动重登' }, note: null } }
+      const pAuto = { ...p3, longTerm: { tier: 'auto', reason: '有账号密码，可自动重登', rootCause: null, note: null } }
+      const pCond = { ...p1, longTerm: { tier: 'conditional', reason: '只存了 refresh_token，失效后需手动', rootCause: { code: 'refresh-only', text: '站点只发了短期 refresh_token、没有账号密码' }, note: null } }
+      const pUnv = { ...p1, longTerm: { tier: 'auto', reason: 'Chrome 有登录态（校验超时/限流，未验证）', rootCause: null, note: '校验未完成（超时/限流），未验证——按不降级处理' } }
+      const cMan = cardOf(pMan)
+      const cAuto = cardOf(pAuto)
+      const cCond = cardOf(pCond)
+      const cUnv = cardOf(pUnv)
+      if (cMan.includes('根因：Chrome 里那份登录态已失效（401）')) ok('需手动卡显示根因（为什么不能全自动）')
+      else fail('需手动根因行', cMan.slice(0, 320))
+      if (cCond.includes('根因：站点只发了短期 refresh_token')) ok('半自动卡也显示根因')
+      else fail('半自动根因行', cCond.slice(0, 320))
+      if (!cAuto.includes('根因：')) ok('长期自动卡不显示根因（能自动就别拿理由烦用户）')
+      else fail('auto 不该有根因行', cAuto.slice(0, 320))
+      if (cUnv.includes('未验证') && !cUnv.includes('根因：')) ok('校验超时/限流：如实标「未验证」，不降档也不编根因')
+      else fail('未验证标注', cUnv.slice(0, 320))
+      {
+        const ltMan = internals.monitorLongTerm(pMan)
+        const ltAuto = internals.monitorLongTerm(pAuto)
+        if (ltMan.cls === 'manual' && ltAuto.cls === 'ok') ok('档位配色：长期自动=绿(ok)，必须手动=橙(manual)')
+        else fail('档位配色', JSON.stringify([ltMan, ltAuto]))
+      }
+      {
+        const monSource = await readFile(join(root, 'src', 'parts', '10-monitor.js'), 'utf8')
+        if (monSource.includes("cls: 'manual'") && /function monitorRootCauseText/.test(monSource)) ok('需手动用橙(manual)档，且有根因取值函数')
+        else fail('橙色档样式名', '没找到 cls: manual / monitorRootCauseText')
+        // 插件自己的样式由 web/style.css 作用域化而来：橙色 token 必须真的在包里
+        const themeSrc = await readFile(join(root, 'lib', 'theme.js'), 'utf8')
+        if (themeSrc.includes('.badge.manual') && /--manual:\s*#c2410c/i.test(themeSrc) && /--manual:\s*#fb923c/i.test(themeSrc)) {
+          ok('橙色档样式已随主题打进插件包（浅色 #c2410c / 深色 #fb923c）')
+        } else fail('橙色档样式', 'theme.js 里没有 .badge.manual / --manual')
+      }
       const monSrc = await readFile(join(root, 'src', 'parts', '10-monitor.js'), 'utf8')
       if (monSrc.includes("h(MonitorTokenCard, { provider: p, ctx: ctx })") && monSrc.includes("monitorTokenSummary(providers)")) {
         ok('站点卡里挂了长期验证卡，站点区顶部挂了总览')

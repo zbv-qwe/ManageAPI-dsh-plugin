@@ -167,9 +167,21 @@ function monitorLongTerm(p) {
   var lt = (p && p.longTerm) || {}
   var tier = lt.tier || 'manual'
   var reason = lt.reason || ''
-  if (tier === 'auto') return { label: '长期自动', cls: 'ok', reason: reason }
-  if (tier === 'conditional') return { label: '半自动', cls: 'warn', reason: reason }
-  return { label: '需手动', cls: 'danger', reason: reason }
+  var rootCause = lt.rootCause || null
+  var note = lt.note || ''
+  // 颜色即结论：绿=长期自动、黄=半自动、橙=必须手动（红留给「已失效」，不混用）
+  if (tier === 'auto') return { label: '长期自动', cls: 'ok', reason: reason, rootCause: null, note: note }
+  if (tier === 'conditional') return { label: '半自动', cls: 'warn', reason: reason, rootCause: rootCause, note: note }
+  return { label: '需手动', cls: 'manual', reason: reason, rootCause: rootCause, note: note }
+}
+
+/**
+ * 根因一行话：为什么这一站做不到全自动（链条里第一个断点），不是复述「失败了」。
+ * 半自动/需手动必须写，长期自动不写。
+ */
+function monitorRootCauseText(p) {
+  var badge = monitorLongTerm(p)
+  return badge.rootCause && badge.rootCause.text ? badge.rootCause.text : ''
 }
 
 /**
@@ -196,9 +208,9 @@ function monitorTokenSummary(providers, now) {
   ;(providers || []).forEach(function (p) {
     if (!p) return
     out.total += 1
-    var badge = monitorLongTerm(p)
-    if (badge.cls === 'ok') out.auto += 1
-    else if (badge.cls === 'warn') out.conditional += 1
+    var tier = (p.longTerm && p.longTerm.tier) || 'manual'
+    if (tier === 'auto') out.auto += 1
+    else if (tier === 'conditional') out.conditional += 1
     else out.manual += 1
     if (monitorTokenExpiry(p, now).state === 'expired') out.expired += 1
   })
@@ -334,6 +346,12 @@ function MonitorTokenCard(props) {
         title: '真跑一次 refresh→账号登录（会发请求，可能触发验证码风控），结果如实记下',
         onClick: probeNow,
       }, probeBusy ? '检测中…' : '重新检测')),
+    monitorRootCauseText(p)
+      ? h('p', { className: 'token-card-meta', style: { color: 'var(--manual)' }, title: '为什么这一站还不能全自动：链条里第一个断掉、又没有替代路的那一环' }, '根因：' + monitorRootCauseText(p))
+      : null,
+    monitorLongTerm(p).note
+      ? h('p', { className: 'token-card-meta', style: { color: 'var(--faint)' } }, monitorLongTerm(p).note)
+      : null,
     monitorLongTermEvidence(p.longTermProbe)
       ? h('p', { className: 'token-card-meta', style: { color: 'var(--faint)' } }, '依据：' + monitorLongTermEvidence(p.longTermProbe))
       : null,
