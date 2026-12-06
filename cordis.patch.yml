@@ -13,3 +13,6 @@
         # 顺序探测。以前这里写死了一台开发机的绝对路径，换台机器就指向不存在的
         # 目录，加载时连不上、还可能起第二个 daemon 抢锁。要覆盖就填自己的绝对路径。
         runtimeDir: ""
+        # 一次性迁移：删掉早期版本写进用户层的静态 provider 块（dsh-manage-api）。
+        # 插件自带的 provider 不依赖它，删掉后仍会出现在模型服务商里。
+        removeLegacyProviderBlock: true

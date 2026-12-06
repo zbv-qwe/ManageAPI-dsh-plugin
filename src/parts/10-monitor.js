@@ -105,6 +105,27 @@ function monitorTokenExpiry(p, now) {
 }
 
 /**
+ * 到期语义（后端 tokenDeadline 是唯一口径）：
+ *   能自动续 → 「访问令牌 X 到期，系统会自动续期」
+ *   不能自动续 → 「必须在 X 前在浏览器重新登录该站」（红字）
+ * 后端没给这个字段（老 daemon）时退回本地推导，避免面板空白。
+ */
+function monitorTokenDeadline(p, now) {
+  if (!p) return null
+  var d = p.tokenDeadline
+  var iso = d && d.expiresAt ? d.expiresAt : p.adminTokenExpiresAt
+  if (!iso) return null
+  var auto = d && typeof d.autoRenewable === 'boolean'
+    ? d.autoRenewable
+    : monitorTokenRenewal(p).key === 'refresh'
+  var text = auto
+    ? '访问令牌 ' + monitorStamp(iso) + ' 到期，系统会自动续期'
+    : '必须在 ' + monitorStamp(iso) + ' 前在浏览器重新登录该站（当前无法自动续期）'
+  var level = d && d.level ? d.level : (monitorTokenExpiry(p, now).state === 'expired' ? 'urgent' : 'ok')
+  return { text: text, danger: !auto, autoRenewable: auto, level: level }
+}
+
+/**
  * 建议操作：按「缺什么」给下一步，而不是笼统一句「去登录」。
  *   import-session：sub2api 会话导入、没有 refresh_token → 导入完整登录响应
  *   generate-token：new-api / one-api → 到站点后台生成长期令牌
@@ -246,6 +267,12 @@ function MonitorTokenCard(props) {
       '到期 ' + (expiry.state === 'unknown' ? '未知' : expiry.text),
       ' · 上次续期 ' + lastRenew + '（' + renewState + '）',
     ),
+    monitorTokenDeadline(p)
+      ? h('p', {
+          className: monitorTokenDeadline(p).danger ? 'token-card-warn' : 'token-card-meta',
+          title: '能自动续期的站，到期日会自动往后推；不能自动续的才是必须重登的硬截止',
+        }, monitorTokenDeadline(p).text)
+      : null,
     h(
       'div',
       { className: 'token-card-meta' },
@@ -1952,6 +1979,15 @@ function MonitorView(props) {
       h('span', { className: 'hint' }, '分组倍率来自站点公布的可用渠道')),
     h('p', { className: 'hint token-summary' }, (function () {
       var sum = monitorTokenSummary(providers)
+      // 快到期且不能自动续的站：在区块顶部直接点名，别等人逐个翻卡片
+      var urgent = (providers || []).filter(function (item) {
+        var d = item && item.tokenDeadline
+        return d && d.level === 'urgent' && d.mustReloginBy
+      }).map(function (item) { return item.name || item.id }).filter(Boolean)
+      if (urgent.length) {
+        return '长期验证：' + sum.auto + ' 个站可自动续期 / ' + sum.manual + ' 个仅手动 / ' + sum.expired + ' 个已过期（共 ' + sum.total + ' 个站）'
+          + ' ⚠️ ' + urgent.join('、') + ' 的令牌 24 小时内到期且无法自动续期，请在这些日期前到 Chrome 重新登录'
+      }
       return '长期验证：' + sum.auto + ' 个站可自动续期 / ' + sum.manual + ' 个仅手动 / ' + sum.expired + ' 个已过期（共 ' + sum.total + ' 个站）'
     })()),
     h('div', { className: 'sites-bar' },
