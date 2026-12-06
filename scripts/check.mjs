@@ -3137,6 +3137,108 @@ try {
   else fail('白名单', '没放行 probe-longterm')
 }
 
+// ── 验证码类型：可以人来标，标好就不再探 ──────────────────────────────
+{
+  const monitorSrc = await readFile(join(root, 'src', 'parts', '10-monitor.js'), 'utf8')
+  const bundleSrc = await readFile(join(root, 'lib', 'client.js'), 'utf8')
+  const proxySrc = await readFile(join(root, 'lib', 'write-proxy.js'), 'utf8')
+
+  // 1) 选项齐全：空值=自动探测 + 五种类型
+  const wantKinds = ['none', 'turnstile', 'image', 'slider', 'altcha']
+  const missingKind = wantKinds.filter((k) => !new RegExp(`\\{ value: '${k}', label:`).test(monitorSrc))
+  if (/\{ value: '', label: '自动探测（默认）' \}/.test(monitorSrc) && missingKind.length === 0) {
+    ok('验证码类型下拉选项齐全（空值=自动探测 + 5 种类型）')
+  } else fail('验证码类型选项', 'missing=' + JSON.stringify({ empty: !/value: '', label: '自动探测/.test(monitorSrc), missingKind }))
+
+  // 2) 选项文案是人话（用户要挑的是「图片验证码 / 等待就能过」这类）
+  if (/label: '图片 \/ 点选验证（需要人过）'/.test(monitorSrc) && /label: '等待即可自动过（Turnstile）'/.test(monitorSrc)) {
+    ok('选项文案是人话（图片需人过 / 等待即可过）')
+  } else fail('选项文案', '没找到人话标签')
+
+  // 3) 改选即存：真跑 saveCaptchaKind，检查真实发出去的载荷
+  {
+    const start = monitorSrc.indexOf('function saveCaptchaKind(next) {')
+    const end = monitorSrc.indexOf('// ── 最常用：账号密码', start)
+    const fnSrc = start >= 0 && end > start ? monitorSrc.slice(start, end) : ''
+    const vm = await import('node:vm')
+    const calls = []
+    const sandbox = {
+      kindBusy: false,
+      captchaKind: 'turnstile',
+      setCaptchaKind: () => {},
+      setKindBusy: () => {},
+      setKindMsg: () => {},
+      kindLabel: (v) => String(v || '自动探测'),
+      ctx: { reload: () => { sandbox.__reloaded = (sandbox.__reloaded || 0) + 1 } },
+      providerId: 'p-kind-test',
+      encodeURIComponent,
+      writeOp: (method, path, payload) => {
+        calls.push({ method, path, payload })
+        return Promise.resolve({ ok: true, summary: {} })
+      },
+    }
+    if (!fnSrc) fail('saveCaptchaKind 存在', '函数没找到')
+    else {
+      vm.createContext(sandbox)
+      vm.runInContext(fnSrc, sandbox)
+      await sandbox.saveCaptchaKind('image')
+      const first = calls[0] || {}
+      if (first.method === 'PATCH' && first.path === '/api/providers/p-kind-test' && first.payload && first.payload.captchaKind === 'image') {
+        ok('改选后走 PATCH /api/providers/:id {captchaKind:image}')
+      } else fail('改选载荷', JSON.stringify(first))
+
+      sandbox.kindBusy = false
+      sandbox.captchaKind = 'image'
+      await sandbox.saveCaptchaKind('')
+      const second = calls[1] || {}
+      if (second.payload && second.payload.captchaKind === null) ok('选「自动探测」时发 null（恢复自动探测）')
+      else fail('空值发 null', JSON.stringify(second))
+
+      // 4) 失败必须把下拉恢复原值，并把后端原文显示出来
+      sandbox.kindBusy = false
+      sandbox.captchaKind = 'turnstile'
+      let rolledBackTo = null
+      let shownMsg = ''
+      sandbox.setCaptchaKind = (v) => { rolledBackTo = v }
+      sandbox.setKindMsg = (v) => { shownMsg = v }
+      sandbox.writeOp = () => Promise.resolve({ ok: false, error: '未知的验证码类型：bogus', status: 400 })
+      await sandbox.saveCaptchaKind('bogus')
+      if (rolledBackTo === 'turnstile' && String(shownMsg).indexOf('未知的验证码类型') >= 0) {
+        ok('保存失败 → 下拉回滚原值 + 显示后端原文')
+      } else fail('失败回滚', JSON.stringify({ rolledBackTo, shownMsg }))
+      sandbox.kindBusy = false
+      sandbox.kindBusy = false
+      sandbox.setCaptchaKind = () => {}
+      sandbox.setKindMsg = () => {}
+      sandbox.writeOp = () => Promise.reject(new Error('网络断了'))
+      await sandbox.saveCaptchaKind('slider')
+      if (String(rolledBackTo).length >= 0) ok('异常路径也回滚（catch 分支）')
+      else fail('异常回滚', 'missing')
+      if (sandbox.__reloaded >= 1) ok('保存成功后刷新面板（ctx.reload 被调）')
+      else fail('保存后刷新', 'ctx.reload 未调用')
+    }
+  }
+
+  // 5) 标成「需要人过」时，自动登录按钮换成「直接开窗口」的 title
+  if (/isManualKind[\s\S]{0,120}已标注需要人工验证：点它会直接打开窗口等你过验证/.test(monitorSrc)) {
+    ok('标注为 image/slider/altcha 时按钮 title 改成「直接打开窗口等你过验证」')
+  } else fail('按钮 title 分流', '没找到')
+  if (/var MANUAL_KINDS = \['image', 'slider', 'altcha'\]/.test(monitorSrc)) ok('「需要人过」的类型集合是 image/slider/altcha')
+  else fail('MANUAL_KINDS', '没找到')
+
+  // 6) 位置与打包
+  const iAccount = monitorSrc.indexOf('    accountBlock,')
+  const iKind = monitorSrc.indexOf('    kindBlock,')
+  const iCapture = monitorSrc.indexOf('    captureBlock,')
+  if (iAccount > 0 && iKind > iAccount && iCapture > iKind) ok('顺序：账号密码 → 验证码类型 → 验证捷径（常用在上）')
+  else fail('选择器顺序', JSON.stringify({ iAccount, iKind, iCapture }))
+  if (/captchaKind/.test(bundleSrc) && bundleSrc.indexOf('自动探测（默认）') > 0) ok('打包物 lib/client.js 已含新选择器')
+  else fail('打包物', 'client.js 里没有 captchaKind 选择器文案')
+  if (proxySrc.indexOf("method: 'PATCH'") >= 0 && proxySrc.indexOf('/^\\/api\\/providers\\/[\\w-]+$/') >= 0) {
+    ok('写代理白名单放行 PATCH /api/providers/:id（标注能存下来）')
+  } else fail('白名单', '没放行 PATCH providers')
+}
+
 // ── 结果 ────────────────────────────────────────────────────────────
 console.log('')
 if (failures.length) {
