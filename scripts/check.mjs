@@ -3516,7 +3516,7 @@ try {
 
   // ② status 轮询：每 2s 一次；同时验证最终态能被分派
   {
-    const fnSrc = slice('startBStatusPoll', '  /** 统一分派')
+    const fnSrc = slice('startBStatusPoll', '  /** 成功后收起表单')
     const timers = []
     const statusQueue = [
       { phase: 'running' },
@@ -3558,10 +3558,11 @@ try {
   {
     const fnSrc = slice('handleBrowserLoginResult', '  /** 取消：先停表')
     const run = (payload) => {
-      const seen = { phase: '', msg: '', balance: 0, manualPoll: 0 }
+      const seen = { phase: '', msg: '', balance: 0, manualPoll: 0, collapsed: '' }
       const sandbox = {
         provider: { adminTokenExpiresAt: '', tokenStatus: '', quotaRemaining: 12.5 },
         ctx: {},
+        collapseLoginForm: (t) => { seen.collapsed = String(t || '') },
         setBLoginBusy: () => {},
         setBLoginPhase: (v) => { seen.phase = v },
         setBLoginMsg: (v) => { seen.msg = v },
@@ -3710,6 +3711,118 @@ try {
   const unmountEffect = monitorSrc.slice(monitorSrc.indexOf('React.useEffect(function () {'), monitorSrc.indexOf('}, [])', monitorSrc.indexOf('React.useEffect(function () {')))
   if (unmountEffect.indexOf && unmountEffect.indexOf('stopMonitorBalanceSync') < 0) ok('卸载清理里没有停余额轮询（窗格关了照样同步）')
   else fail('卸载清理', '把余额轮询一起停了')
+}
+
+// ── 登录成功后自动收起表单 + 轻提示（用户「别留着框像没登上」）─────────
+{
+  const monitorSrc = await readFile(join(root, 'src', 'parts', '10-monitor.js'), 'utf8')
+  const vm = await import('node:vm')
+
+  const slice = (name, endMarker) => {
+    const start = monitorSrc.indexOf(`function ${name}(`)
+    const end = monitorSrc.indexOf(endMarker, start)
+    return start >= 0 && end > start ? monitorSrc.slice(start, end) : ''
+  }
+
+  // ① ② 成功才收起：真跑 handleBrowserLoginResult，看它调了什么、文案写了什么
+  {
+    const fnSrc = slice('handleBrowserLoginResult', '  /** 取消：先停表')
+    const run = (payload) => {
+      const seen = { phase: '', msg: '', collapsed: null }
+      const sandbox = {
+        provider: { name: 'codexpert', adminTokenExpiresAt: '', tokenStatus: '', quotaRemaining: 9.19 },
+        ctx: {},
+        setBLoginBusy: () => {},
+        setBLoginPhase: (v) => { seen.phase = v },
+        setBLoginMsg: (v) => { seen.msg = v },
+        setPass: () => {},
+        stopBStatusPoll: () => {},
+        stopBLoginPoll: () => {},
+        startBLoginPoll: () => {},
+        startBalanceSync: () => {},
+        collapseLoginForm: (t) => { seen.collapsed = String(t || '') },
+        monitorStamp: (v) => '12-07 19:09',
+        monitorRenewMethodLabel: () => 'refresh 刷新',
+      }
+      vm.createContext(sandbox)
+      vm.runInContext(fnSrc, sandbox)
+      sandbox.handleBrowserLoginResult(payload, '9')
+      return seen
+    }
+
+    const cap = run({ phase: 'captured', out: { expiresAt: '2026-12-07T19:09:00+08:00' } })
+    if (cap.collapsed && /登录成功/.test(cap.collapsed)) ok('成功（captured）后自动收起表单，并带一条「登录成功」提示')
+    else fail('成功收起', JSON.stringify(cap))
+    if (/令牌已更新/.test(cap.collapsed) && /12-07 19:09/.test(cap.collapsed)) ok('提示文案含「令牌已更新（到期 …）」')
+    else fail('提示文案', String(cap.collapsed))
+
+    // ③ 其它分支一律不许收起
+    const others = [
+      ['needs-manual', { phase: 'needs-manual', out: { keepOpen: true } }],
+      ['needs-credentials', { phase: 'needs-credentials', out: {} }],
+      ['cancelled', { phase: 'cancelled', out: {} }],
+      ['failed', { phase: 'failed', out: { error: 'x' } }],
+      ['timeout', { phase: 'timeout', out: {} }],
+    ]
+    const wrong = []
+    for (const [label, payload] of others) {
+      const seen = run(payload)
+      if (seen.collapsed !== null) wrong.push(label)
+    }
+    if (wrong.length === 0) ok('needs-manual / needs-credentials / cancelled / failed / timeout 都不收起表单')
+    else fail('不该收起的分支收起了', JSON.stringify(wrong))
+  }
+
+  // ④ 余额到达且表单已收起 → 补一条轻提示（模块级轮询要把「更新后的 provider」传出来）
+  {
+    const start = monitorSrc.indexOf('var monitorBalanceSyncs = {}')
+    const end = monitorSrc.indexOf('function MonitorTokenCard(props) {', start)
+    const fnSrc = start >= 0 && end > start ? monitorSrc.slice(start, end) : ''
+    const got = []
+    const timers = []
+    const sandbox = {
+      monitorBalanceSyncs: {},
+      monitorMoneyShort: (v) => Number(v).toFixed(2),
+      setTimeout: (fn, ms) => { timers.push(fn); return timers.length },
+      clearTimeout: () => {},
+      Date,
+      fetchJson: () => Promise.resolve({ ok: true, status: 200, body: { providers: [{ id: 'p1', quotaRemaining: 9.19, balanceCheckedAt: 'T1', tokenStatus: 'ok' }] } }),
+      ctx: { reload: () => {} },
+    }
+    vm.createContext(sandbox)
+    vm.runInContext(fnSrc, sandbox)
+    sandbox.monitorBalanceSync('p1', sandbox.ctx, { balance: '9', at: 'T0', status: 'ok' }, (text, fresh) => got.push({ text, fresh }))
+    const job = timers.shift()
+    if (job) job()
+    await new Promise((r) => setTimeout(r, 20))
+    const hit = got[got.length - 1] || {}
+    if (hit.fresh && Number(hit.fresh.quotaRemaining) === 9.19) ok('余额同步回调把「更新后的 provider」一并带出（收起后能靠它弹提示）')
+    else fail('回调带 provider', JSON.stringify(hit))
+    // 收起时补提示的接线：只在「已收起 + 真的同步到余额」才 notify
+    if (/formCollapsedRef\.current && fresh && typeof ctx\.notify === 'function'/.test(monitorSrc)
+      && /余额已同步：/.test(monitorSrc)) {
+      ok('表单已收起时补一条「余额已同步：$X」（条件含 formCollapsedRef）')
+    } else fail('补提示接线', 'missing')
+    // 失败/超时静默：超时只走 tell（写状态行），不再补 ctx.notify
+    const timeoutAt = monitorSrc.indexOf("tell('已导入（余额还没同步上来")
+    const timeoutSeg = timeoutAt >= 0 ? monitorSrc.slice(timeoutAt - 120, timeoutAt + 200) : ''
+    if (timeoutAt >= 0 && timeoutSeg.indexOf('ctx.notify') < 0) ok('超时只写状态行、不弹提示（失败静默）')
+    else fail('超时静默', timeoutAt < 0 ? '没找到超时文案' : '超时分支里出现了 notify')
+  }
+
+  // ⑤ 模块级余额轮询没被削弱（窗格关掉照样跑）
+  if (/var monitorBalanceSyncs = \{\}/.test(monitorSrc) && /function monitorBalanceSync\(/.test(monitorSrc)
+    && /function stopMonitorBalanceSync\(/.test(monitorSrc) && /BALANCE/i.test('') === false) {
+    ok('余额轮询仍在模块级（组件卸载不受影响）')
+  } else fail('模块级轮询', 'missing')
+  {
+    // 卸载清理里不得出现停余额同步
+    const effAt = monitorSrc.indexOf('React.useEffect(function () {')
+    const effEnd = monitorSrc.indexOf('}, [])', effAt)
+    const eff = effAt >= 0 ? monitorSrc.slice(effAt, effEnd) : ''
+    if (eff.indexOf('stopMonitorBalanceSync') < 0) ok('卸载清理没有停余额轮询（没削弱上一轮修复）')
+    else fail('卸载清理', '把余额轮询停了')
+  }
 }
 
 // ── 结果 ────────────────────────────────────────────────────────────
