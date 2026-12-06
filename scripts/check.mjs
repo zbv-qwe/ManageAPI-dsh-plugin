@@ -2388,8 +2388,11 @@ try {
       if (nm.browserLogin && nm.browserLogin.phase === 'needs-manual' && nm.browserLogin.reason === 'turnstile-timeout') ok('needs-manual 带原因回传')
       else fail('needs-manual 回传', JSON.stringify(nm))
 
-      if (/timeoutMs: 120000/.test(monSrc)) ok('自动登录请求超时 120s（等 Turnstile 够用）')
-      else fail('自动登录超时', 'missing 120000')
+      // 后端改成异步启动后：POST 只需等「开始」（30s 足够），长时间等待交给 status 轮询，
+      // 不再让前端对着一次同步请求干等 120 秒（用户实测：点完十几秒才有反应）。
+      if (/timeoutMs: 30000/.test(monSrc) && /browser-login\/status/.test(monSrc)) {
+        ok('自动登录改成异步启动：POST 只等 30s，进度靠 status 轮询')
+      } else fail('自动登录超时', 'missing 30000 / status 轮询')
       const phaseChecks = [
         ['captured', /phase === 'captured'/],
         ['needs-manual', /setBLoginPhase\('needs-manual'\)/],
@@ -3277,6 +3280,8 @@ try {
       providerId: 'p-cancel-test',
       encodeURIComponent,
       stopBLoginPoll: () => { seq.push('stopPoll') },
+      // 异步版取消要多停一个 status 轮询（否则状态行还会被刷回「正在加载…」）
+      stopBStatusPoll: () => { seq.push('stopStatus') },
       fetchJson: (channel, opts) => {
         seq.push('fetch')
         const body = JSON.parse(opts.body)
@@ -3294,8 +3299,10 @@ try {
       if (sentMethod === 'POST' && /\/api\/providers\/p-cancel-test\/browser-login\/cancel$/.test(sentPath)) {
         ok('取消走 POST /api/providers/:id/browser-login/cancel')
       } else fail('取消请求', JSON.stringify({ sentMethod, sentPath }))
-      if (seq[0] === 'stopPoll' && seq[1] === 'fetch') ok('先 stopBLoginPoll 再发取消请求（等待期也能停）')
-      else fail('取消顺序', JSON.stringify(seq))
+      const fetchAt = seq.indexOf('fetch')
+      if (seq.indexOf('stopPoll') >= 0 && seq.indexOf('stopStatus') >= 0 && fetchAt > seq.indexOf('stopPoll')) {
+        ok('先 stopBLoginPoll / stopBStatusPoll 再发取消请求（两个轮询都停）')
+      } else fail('取消顺序', JSON.stringify(seq))
       if (sandbox.__msg === '已取消（后台浏览器已关，令牌没动）') ok('取消成功后文案落到「已取消（后台浏览器已关，令牌没动）」')
       else fail('取消文案', String(sandbox.__msg))
 
@@ -3323,7 +3330,7 @@ try {
   }
 
   // ③ 后端回 phase=cancelled 时的文案与按钮恢复
-  if (/phase === 'cancelled'[\s\S]{0,80}已取消（令牌没有改动）/.test(monitorSrc)) {
+  if (/phase === 'cancelled'[\s\S]{0,220}已取消（令牌没有改动）/.test(monitorSrc)) {
     ok('phase=cancelled → 文案「已取消（令牌没有改动）」')
   } else fail('cancelled 分支', '没找到')
 
@@ -3345,6 +3352,9 @@ try {
       setBLoginMsg: (v) => { sandbox.__msg = v },
       stopBLoginPoll: () => {},
       startBLoginPoll: () => {},
+      stopBStatusPoll: () => {},
+      startBStatusPoll: () => {},
+      handleBrowserLoginResult: () => {},
       ctx: {},
       monitorBrowserLoginPayload: () => ({}),
       monitorStamp: () => '',
@@ -3451,6 +3461,148 @@ try {
     if (/解不开/.test(broken.note)) ok('凭据解不开 → 提示重新填一次（不静默）')
     else fail('坏凭据提示', broken.note)
   }
+}
+
+// ── 后台登录改成异步启动 + 余额同步（用户实测「点完十几秒才反应」）────
+{
+  const monitorSrc = await readFile(join(root, 'src', 'parts', '10-monitor.js'), 'utf8')
+  const routesSrc = await readFile(join(root, 'lib', 'routes.js'), 'utf8')
+  const vm = await import('node:vm')
+
+  const slice = (name, endMarker) => {
+    const start = monitorSrc.indexOf(`function ${name}(`)
+    const end = monitorSrc.indexOf(endMarker, start)
+    return start >= 0 && end > start ? monitorSrc.slice(start, end) : ''
+  }
+
+  // ⑤ 读路由必须放行 status，否则插件根本轮询不到进度
+  if (routesSrc.indexOf('browser-login\\/status$') >= 0) ok('host 路由放行 GET .../browser-login/status')
+  else fail('status 读路由', 'routes.js 没放行')
+
+  // ① 点完立刻 POST，且立刻显示「正在启动浏览器…」并转去轮询
+  {
+    const fnSrc = slice('blockBrowserLoginWithoutCredentials', '  function doBrowserLogin(') + slice('doBrowserLogin', '  function startCapture(')
+    const calls = []
+    let pollStarted = 0
+    const sandbox = {
+      bLoginBusy: false, user: 'e2e@example.com', pass: 'pw',
+      provider: { hasLoginCred: true, quotaRemaining: 12.5 },
+      providerId: 'p-async-test', ctx: {},
+      setBLoginBusy: (v) => { sandbox.__busy = v },
+      setBLoginPhase: (v) => { sandbox.__phase = v },
+      setBLoginMsg: (v) => { sandbox.__msg = v },
+      setPass: () => {},
+      stopBLoginPoll: () => {},
+      stopBStatusPoll: () => {},
+      startBStatusPoll: () => { pollStarted += 1 },
+      handleBrowserLoginResult: () => { sandbox.__handled = true },
+      monitorBrowserLoginPayload: () => ({ u: 'u', p: 'p' }),
+      monitorStamp: () => '', monitorRenewMethodLabel: () => '', monitorMoneyShort: () => '',
+      encodeURIComponent,
+      fetchJson: (channel, opts) => { calls.push(JSON.parse(opts.body)); return Promise.resolve({ ok: true, status: 200, body: { phase: 'starting', started: true } }) },
+    }
+    vm.createContext(sandbox)
+    vm.runInContext(fnSrc, sandbox)
+    sandbox.doBrowserLogin()
+    await new Promise((r) => setTimeout(r, 30))
+    if (calls.length === 1 && /\/browser-login$/.test(calls[0].path)) ok('点完立刻发 POST .../browser-login（不再同步等浏览器起来）')
+    else fail('异步 POST', JSON.stringify(calls.map((c) => c.path)))
+    if (sandbox.__msg === '正在启动浏览器…') ok('点完立刻显示「正在启动浏览器…」')
+    else fail('启动文案', String(sandbox.__msg))
+    if (pollStarted === 1 && !sandbox.__handled) ok('拿到 starting 就转去轮询 status（不在这里等结果）')
+    else fail('转轮询', JSON.stringify({ pollStarted, handled: sandbox.__handled }))
+  }
+
+  // ② status 轮询：每 2s 一次；同时验证最终态能被分派
+  {
+    const fnSrc = slice('startBStatusPoll', '  /** 统一分派')
+    const timers = []
+    const statusQueue = [
+      { phase: 'running' },
+      { phase: 'done', result: { phase: 'captured', expiresAt: '2026-12-20T09:00:00+08:00' } },
+    ]
+    const seen = { handled: [], msgs: [] }
+    const sandbox = {
+      providerId: 'p-async-test',
+      bStatusRef: { current: null },
+      bStatusStartRef: { current: 0 },
+      setBLoginPhase: () => {},
+      setBLoginMsg: (v) => { seen.msgs.push(v) },
+      stopBStatusPoll: () => {},
+      handleBrowserLoginResult: (payload) => { seen.handled.push(payload) },
+      encodeURIComponent,
+      fetchJson: () => Promise.resolve({ ok: true, status: 200, body: statusQueue.shift() || { phase: 'running' } }),
+      setTimeout: (fn, ms) => { timers.push({ fn, ms }); return timers.length },
+      clearTimeout: () => {},
+    }
+    vm.createContext(sandbox)
+    vm.runInContext(fnSrc, sandbox)
+    sandbox.startBStatusPoll('12.5')
+    const firstDelay = timers.length ? timers[0].ms : null
+    for (let i = 0; i < 6 && timers.length; i += 1) {
+      const job = timers.shift()
+      job.fn()
+      await new Promise((r) => setTimeout(r, 10))
+    }
+    if (firstDelay === 2000) ok('status 轮询间隔 2 秒')
+    else fail('轮询间隔', String(firstDelay))
+    if (seen.msgs.some((m) => m === '正在加载登录页…')) ok('running 阶段显示「正在加载登录页…」')
+    else fail('running 文案', JSON.stringify(seen.msgs))
+    const done = seen.handled[seen.handled.length - 1]
+    if (done && done.phase === 'captured') ok('status 读到最终态 → 交给统一分派（captured）')
+    else fail('最终态分派', JSON.stringify(done))
+  }
+
+  // ③ 各 phase 分支 + ④ 成功后进入余额同步
+  {
+    const fnSrc = slice('handleBrowserLoginResult', '  /** 取消：先停表')
+    const run = (payload) => {
+      const seen = { phase: '', msg: '', balance: 0, manualPoll: 0 }
+      const sandbox = {
+        provider: { adminTokenExpiresAt: '', tokenStatus: '', quotaRemaining: 12.5 },
+        ctx: {},
+        setBLoginBusy: () => {},
+        setBLoginPhase: (v) => { seen.phase = v },
+        setBLoginMsg: (v) => { seen.msg = v },
+        setPass: () => {},
+        stopBStatusPoll: () => {},
+        stopBLoginPoll: () => {},
+        startBLoginPoll: () => { seen.manualPoll += 1 },
+        startBalanceSync: () => { seen.balance += 1 },
+        monitorStamp: (v) => String(v), monitorRenewMethodLabel: () => 'refresh 刷新',
+      }
+      vm.createContext(sandbox)
+      vm.runInContext(fnSrc, sandbox)
+      sandbox.handleBrowserLoginResult(payload, '12.5')
+      return seen
+    }
+    const cap = run({ phase: 'captured', out: { expiresAt: '2026-12-20T09:00:00+08:00', closed: true } })
+    if (cap.phase === 'captured' && /已自动登录并导入/.test(cap.msg) && /后台浏览器已关闭/.test(cap.msg)) ok('captured：文案带到期与「已关闭」')
+    else fail('captured 分支', JSON.stringify(cap))
+    if (cap.balance === 1) ok('captured 后立刻进入余额同步轮询（「余额未同步」的根因）')
+    else fail('余额同步', JSON.stringify(cap))
+    const nm = run({ phase: 'needs-manual', out: { keepOpen: true } })
+    if (nm.phase === 'needs-manual' && nm.manualPoll === 1) ok('needs-manual+keepOpen：转回状态轮询等验证')
+    else fail('needs-manual 分支', JSON.stringify(nm))
+    const nc = run({ phase: 'needs-credentials', out: {} })
+    if (nc.phase === 'needs-credentials') ok('needs-credentials 分支')
+    else fail('needs-credentials 分支', JSON.stringify(nc))
+    const cx = run({ phase: 'cancelled', out: {} })
+    if (cx.phase === 'cancelled' && /已取消/.test(cx.msg)) ok('cancelled 分支（异步流程里取消照样落地）')
+    else fail('cancelled 分支2', JSON.stringify(cx))
+    const to = run({ phase: 'timeout', out: {} })
+    if (to.phase === 'timeout') ok('timeout 分支')
+    else fail('timeout 分支', JSON.stringify(to))
+    const fa = run({ phase: 'failed', out: { error: 'Chrome 起不来' } })
+    if (fa.phase === 'failed' && /Chrome 起不来/.test(fa.msg)) ok('failed 分支带后端原文')
+    else fail('failed 分支', JSON.stringify(fa))
+  }
+
+  // ④ 余额同步文案与节奏
+  if (/正在同步余额…/.test(monitorSrc) && /已导入，余额已同步/.test(monitorSrc)) ok('余额同步有「正在同步余额…」与完成文案')
+  else fail('余额同步文案', 'missing')
+  if (/BALANCE_SYNC_MAX_MS = 40000/.test(monitorSrc) && /BALANCE_SYNC_MS = 2000/.test(monitorSrc)) ok('余额同步节奏：2 秒一次、最多 40 秒')
+  else fail('余额同步节奏', 'missing')
 }
 
 // ── 结果 ────────────────────────────────────────────────────────────
