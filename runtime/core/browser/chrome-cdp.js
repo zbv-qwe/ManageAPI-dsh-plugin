@@ -82,18 +82,16 @@ export function buildLaunchPlan({ chromePath, port, profile, hidden = true, extr
     '--no-default-browser-check',
     '--disable-extensions',
     '--window-size=900,700',
-    // 甩到屏幕外：用户基本看不见
-    '--window-position=-2200,-2200',
+    // 静默时甩到屏幕外；要给人看就放在屏幕中间
+    hidden ? '--window-position=-2200,-2200' : '--window-position=120,120',
     ...extraArgs,
     'about:blank',
   ]
-  if (hidden && platform === 'darwin' && /\.app\/Contents\/MacOS\//.test(String(chromePath || ''))) {
-    const appName = String(chromePath).match(/\/([^/]+)\.app\/Contents\/MacOS\//)?.[1]
-    // 只有「要静默」时才隐藏启动（-gj：不抢焦点 + 隐藏）；-j 会让窗口永远看不见
-    if (appName) return { cmd: 'open', args: ['-gjn', '-a', appName, '--args', ...common], hidden: true }
-  }
-  // 要给人看：直接 spawn Chrome 二进制，窗口一定在（open -gjn 的 -j 会把它藏起来）
-  return { cmd: chromePath, args: common, hidden: false }
+  // 一律直接 spawn Chrome 二进制。
+  // 不能用 `open -a "Google Chrome" --args ...`：宿主 Chrome 已经在跑时，open 会把参数
+  // 丢给它、按单实例合并，结果既没有独立 --user-data-dir 也没有调试端口（实测起出来
+  // 的进程不带 --user-data-dir，自动化其实跑在用户日常 Chrome 里）。
+  return { cmd: chromePath, args: common, hidden: Boolean(hidden) }
 }
 
 /**
@@ -118,6 +116,10 @@ export async function launchChrome({ chromePath, profile, port, extraArgs = [], 
       }
     }
   } catch { /* 复用失败就正常新起一个 */ }
+  // 上次被 SIGKILL 会留下 SingletonLock/Cookie/Socket，Chrome 见到就认为 profile 被占用直接退出
+  for (const name of ['SingletonLock', 'SingletonSocket', 'SingletonCookie']) {
+    try { rmSync(`${profile}/${name}`, { force: true }) } catch { /* 清不掉也继续试 */ }
+  }
   const debugPort = port || (await freePort())
   const plan = buildLaunchPlan({ chromePath: exe, port: debugPort, profile, hidden, extraArgs })
   const child = spawn(plan.cmd, plan.args, { stdio: 'ignore', detached: true })

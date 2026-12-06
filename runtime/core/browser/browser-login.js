@@ -297,9 +297,9 @@ async function realDriver(context) {
   // 默认隐藏静默跑；只有显式 browserLoginShowWindow=true 才一开始就可见
   const showWindow = Boolean(settings && settings.browserLoginShowWindow === true)
   const hidden = !showWindow
-  launched = await launchChrome({ chromePath, profile, port, hidden })
-  let cdp = null
   let launched = null
+  let cdp = null
+  launched = await launchChrome({ chromePath, profile, port, hidden })
   try {
     onPhase?.('launching')
     await waitForCdpPort(port)
@@ -373,19 +373,49 @@ async function realDriver(context) {
       },
       async reveal() {
         // 1) 按本实例 pid 解隐藏 + 挪到屏幕中间 + 置前
-        const shown = await cdp.revealWindow({ pid: launched.pid || null }).catch(() => null)
-        if (shown && shown.ok) return { ok: true, mode: 'unhide' }
-        // 2) 解隐藏失败（无权限/超时）：关掉隐藏实例，用可见方式重开同一 profile 的登录页
+        // 隐藏启动的实例：不指望 AppleScript 解隐藏（macOS 常常不给 osascript 辅助访问权限），
+        // 直接走「起一个可见实例」。可见实例才尝试挪窗口。
+        if (!hidden) {
+          const shown = await cdp.revealWindow({ pid: launched.pid || null }).catch(() => null)
+          return shown && shown.ok ? { ok: true, mode: 'unhide' } : { ok: false, mode: 'already-visible' }
+        }
+        // 2) 隐藏实例：关掉它，再起一个可见实例（同 profile 会被 SingletonLock 挡住，必须先关）
         try {
-          await launched.close()
-          const relaunch = await launchChrome({ chromePath: findChromePath(settings), profile, port: await freePort(), hidden: false })
-          await waitForCdpPort(relaunch.port)
-          const cdp2 = await Cdp.connect(await pageTarget(relaunch.port))
-          await cdp2.navigate(loginUrl)
-          cdp = cdp2
-          launched = relaunch
-          await cdp2.revealWindow({ pid: relaunch.pid || null }).catch(() => {})
-          return { ok: true, mode: 'relaunch-visible', pid: relaunch.pid || null }
+          const oldPid = launched.pid || null
+          try { await launched.close() } catch { /* 已经退了 */ }
+          if (oldPid) { try { await killPid(oldPid) } catch { /* ignore */ } }
+          let lastError = null
+          for (let attempt = 0; attempt < 2; attempt += 1) {
+            try {
+              const relaunch = await launchChrome({ chromePath: findChromePath(settings), profile, port: await freePort(), hidden: false })
+              await waitForCdpPort(relaunch.port)
+              const cdp2 = await Cdp.connect(await pageTarget(relaunch.port))
+              await cdp2.navigate(loginUrl)
+              cdp = cdp2
+              launched = relaunch
+              await cdp2.revealWindow({ pid: relaunch.pid || null }).catch(() => {})
+              // 重开成可见实例后自动把账号密码再填一次（不让用户对着空登录页自己敲）
+              const cred = options.__credential || null
+              let filled = false
+              let fillError = null
+              if (cred && cred.user && cred.password) {
+                for (let i = 0; i < 2 && !filled; i += 1) {
+                  if (i > 0) await new Promise((resolve) => setTimeout(resolve, 3000))
+                  try {
+                    if (!(await cdp2.evaluate(HAS_PASSWORD_INPUT_SCRIPT))) continue
+                    const raw = await cdp2.evaluate(fillScript(cred.user, cred.password))
+                    const parsed = raw ? JSON.parse(raw) : null
+                    filled = Boolean(parsed && parsed.ok)
+                  } catch (error) { fillError = String(error && error.message ? error.message : error) }
+                }
+              }
+              return { ok: true, mode: 'relaunch-visible', pid: relaunch.pid || null, refilled: filled, fillError }
+            } catch (error) {
+              lastError = error
+              await new Promise((resolve) => setTimeout(resolve, 600))
+            }
+          }
+          return { ok: false, mode: 'relaunch-failed', error: String(lastError && lastError.message ? lastError.message : lastError) }
         } catch (error) {
           return { ok: false, mode: 'failed', error: String(error && error.message ? error.message : error) }
         }
@@ -431,7 +461,7 @@ const handoffs = new Set()
  * 把这一站交给人：窗口留着（最多 manualTimeoutMs，默认 5 分钟），
  * 后台每 2 秒读一次令牌，读到就自动导入 + 续期，然后关窗口。
  */
-async function takeOver({ reason, detail, captchaType, driver, providerId, options }) {
+async function takeOver({ reason, detail, captchaType, driver, providerId, options, existing }) {
   handoffs.add(providerId)
   // 需要人动手时把窗口弹出来（默认是甩在屏幕外的）
   try { await driver.reveal?.() } catch { /* 弹不出来也要给人说明 */ }
@@ -441,10 +471,19 @@ async function takeOver({ reason, detail, captchaType, driver, providerId, optio
     : (Number.isFinite(envWait) && envWait > 0 ? envWait : 300000)
   ;(async () => {
     const deadline = Date.now() + waitMs
+    try { options.logger?.info?.('[后台登录] 接管开始', { waitMs }) } catch { /* ignore */ }
     try {
       while (Date.now() < deadline) {
-        const found = await driver.readTokens()
+        let found = null
+        try { found = await driver.readTokens() } catch { found = null }
+        // 页面里可能还留着登录前的旧令牌：与库里相同就不算「登录成功」，继续等
+        if (found && found.tokens && found.tokens.accessToken
+          && existing && existing.tokens && existing.tokens.accessToken
+          && String(found.tokens.accessToken) === String(existing.tokens.accessToken)) {
+          found = null
+        }
         if (found && found.tokens && found.tokens.accessToken) {
+          try { options.logger?.info?.('[后台登录] 接管读到令牌', { source: found.source || found.key || 'unknown', tail: String(found.tokens.accessToken).slice(-6), len: String(found.tokens.accessToken).length }) } catch { /* ignore */ }
           await importProviderSession(providerId, {
             access_token: found.tokens.accessToken,
             ...(found.tokens.refreshToken ? { refresh_token: found.tokens.refreshToken } : {}),
@@ -456,6 +495,7 @@ async function takeOver({ reason, detail, captchaType, driver, providerId, optio
           })
           break
         }
+        try { options.logger?.info?.('[后台登录] 接管轮询', { leftMs: deadline - Date.now() }) } catch { /* ignore */ }
         await new Promise((resolve) => setTimeout(resolve, Math.min(2000, Math.max(50, deadline - Date.now()))))
       }
     } catch { /* 后台捡不到就算了，用户还能点「去验证」 */ } finally {
@@ -477,6 +517,7 @@ async function takeOver({ reason, detail, captchaType, driver, providerId, optio
           })
         }
       } catch { /* 抓不到现场也不影响关窗 */ }
+      try { options.logger?.info?.('[后台登录] 接管结束，关闭窗口') } catch { /* ignore */ }
       try { await driver.close?.() } catch { /* 关不掉也不拖死进程 */ }
       handoffs.delete(providerId)
     }
@@ -592,11 +633,13 @@ export async function runBrowserLogin(providerId, options = {}) {
       return { phase: 'needs-manual', reason: 'no-credentials', expiresAt: null, chain: null, detail: '账号密码解不开，请重新填一次' }
     }
 
+    options.__credential = credential
+
     // 3) 先认验证码类型，再决定「自动过」还是「交给人」
     const captcha = (await driver.captchaType?.()) || { type: 'none', challenge: '' }
     options.logger?.info?.('[后台登录] captcha-detected', { type: captcha.type })
     options.__captchaType = captcha.type
-    const manual = (reason, detail) => takeOver({ reason, detail, captchaType: captcha.type, driver, providerId, options })
+    const manual = (reason, detail) => takeOver({ reason, detail, captchaType: captcha.type, driver, providerId, options, existing })
 
     if (captcha.type === 'slider') {
       return await manual('captcha-slider', '这个站是滑块/拼图验证：请在弹出的窗口里拖一下完成，完成后会自动读取令牌')
@@ -701,6 +744,7 @@ export async function runBrowserLogin(providerId, options = {}) {
     }
   } finally {
     // 交人接管（keepOpen）时窗口要留着给用户操作，由 takeOver 的后台循环负责关
+    try { options.logger?.info?.('[后台登录] finally', { handingOff: handoffs.has(providerId) }) } catch { /* 日志失败不影响 */ }
     if (!handoffs.has(providerId)) {
       try { await driver?.close?.() } catch { /* 关不掉也别把整个调用拖死 */ }
       try {
@@ -718,10 +762,13 @@ export async function runBrowserLogin(providerId, options = {}) {
       } catch { /* 记录失败不影响结果 */ }
     }
     // 兜底：扫一遍我们 profile 目录下的孤儿 Chrome（只认 --user-data-dir 在我们目录下的）
-    try {
-      const { reapOurChrome } = await import('./chrome-reaper.js')
-      options.__swept = (await reapOurChrome({ home: process.env.MANAGE_API_HOME })).killed
-    } catch { /* 扫不掉也不影响结果 */ }
+    // 注意：交人接管时窗口正留着给用户操作，这次绝不能扫，否则会把交接中的实例一起杀掉
+    if (!handoffs.has(providerId)) {
+      try {
+        const { reapOurChrome } = await import('./chrome-reaper.js')
+        options.__swept = (await reapOurChrome({ home: process.env.MANAGE_API_HOME })).killed
+      } catch { /* 扫不掉也不影响结果 */ }
+    }
     inflight.delete(providerId)
   }
 }
