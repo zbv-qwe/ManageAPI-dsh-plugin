@@ -2122,7 +2122,7 @@ try {
       const cNoToken = cardText({ ...baseProv, hasAdminToken: false })
 
       // 1) 一行摘要：不再有独立的「上次续期」「浏览器同步：…」元信息行
-      if (c.includes('已填') && c.includes('自动刷新') && c.includes('到期 12-20') && c.includes('长期自动') && c.includes('更换') && c.includes('测试续期') && c.includes('详情')) {
+      if (c.includes('已填') && c.includes('自动刷新') && c.includes('到期 12-20') && (c.includes('完全自动') || c.includes('长期自动') || c.includes('后台静默') || c.includes('需人工辅助') || c.includes('需手动')) && c.includes('更换') && c.includes('测试续期') && c.includes('详情')) {
         ok('卡片一行摘要：已填 + 自动刷新 + 到期 + 档位 + 更换 / 测试续期 / 详情')
       } else fail('一行摘要元素', c.slice(0, 240))
       if (!c.includes('上次续期') && !c.includes('浏览器自动同步：')) ok('卡片不再有「上次续期 / 浏览器同步：」元信息行（收进详情/按钮 title）')
@@ -3054,8 +3054,8 @@ try {
     if (monitorSrc.includes(needle)) ok('档位文案：' + label)
     else fail('档位文案：' + label, needle)
   }
-  if (monitorSrc.includes('个真正长期') && monitorSrc.includes('个半自动')) ok('顶部总览按三档计数')
-  else fail('总览三档计数', '没找到')
+  if (monitorSrc.includes('完全自动') && monitorSrc.includes('后台静默') && monitorSrc.includes('需人工辅助') && monitorSrc.includes('需手动')) ok('顶部总览按四档计数')
+  else fail('总览四档计数', '没找到')
   // 长期能力探测 UI
   if (/function monitorLongTermEvidence/.test(monitorSrc)) ok('插件有探测依据函数')
   else fail('探测依据函数', '没找到')

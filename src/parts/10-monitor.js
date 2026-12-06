@@ -163,16 +163,30 @@ function monitorTokenAdvice(p) {
  * 长期验证分档（后端 longTerm 是唯一口径）：
  * auto=真正无人值守 / conditional=半自动 / manual=需手动。
  */
+/**
+ * 长期验证四档（后端 longTerm.tier4：silent / background / assisted / manual）。
+ * 颜色即结论：绿=完全自动、蓝=后台静默登录、黄=需人工辅助、橙=需手动（红只留给「已失效」）。
+ * 后端还没给 tier4 时按旧 tier 回落，保证老网关也能显示。
+ */
+var MONITOR_TIER4 = {
+  silent: { label: '完全自动', cls: 'ok', hint: '不用人工，到期自动续期' },
+  background: { label: '后台静默', cls: 'background', hint: '到期自动在后台浏览器登录一次，全程不用你动手' },
+  assisted: { label: '需人工辅助', cls: 'warn', hint: '验证码程序过不去，需要你在弹出的窗口里过一次' },
+  manual: { label: '需手动', cls: 'manual', hint: '没有可自动使用的凭据，只能手动处理' },
+}
+
 function monitorLongTerm(p) {
   var lt = (p && p.longTerm) || {}
-  var tier = lt.tier || 'manual'
-  var reason = lt.reason || ''
-  var rootCause = lt.rootCause || null
-  var note = lt.note || ''
-  // 颜色即结论：绿=长期自动、黄=半自动、橙=必须手动（红留给「已失效」，不混用）
-  if (tier === 'auto') return { label: '长期自动', cls: 'ok', reason: reason, rootCause: null, note: note }
-  if (tier === 'conditional') return { label: '半自动', cls: 'warn', reason: reason, rootCause: rootCause, note: note }
-  return { label: '需手动', cls: 'manual', reason: reason, rootCause: rootCause, note: note }
+  var tier4 = String(lt.tier4 || '')
+  var tier = String(lt.tier || 'manual')
+  if (!MONITOR_TIER4[tier4]) {
+    // 老字段回落：auto→完全自动、conditional→后台静默、其余→需手动
+    tier4 = tier === 'auto' ? 'silent' : tier === 'conditional' ? 'background' : 'manual'
+  }
+  var meta = MONITOR_TIER4[tier4]
+  var reason = String(lt.reason4 || lt.reason || '')
+  var rootCause = tier4 === 'silent' ? null : (lt.rootCause || null)
+  return { tier4: tier4, label: meta.label, cls: meta.cls, hint: meta.hint, reason: reason, rootCause: rootCause, note: lt.note || '' }
 }
 
 /**
@@ -237,14 +251,18 @@ function monitorRenewChainLines(chain) {
 
 /** 顶部总览：几个站能自动续、几个仅手动、几个已过期。 */
 function monitorTokenSummary(providers, now) {
-  var out = { total: 0, auto: 0, conditional: 0, manual: 0, expired: 0 }
+  var out = { total: 0, silent: 0, background: 0, assisted: 0, manual: 0, expired: 0, auto: 0, conditional: 0 }
   ;(providers || []).forEach(function (p) {
     if (!p) return
     out.total += 1
-    var tier = (p.longTerm && p.longTerm.tier) || 'manual'
-    if (tier === 'auto') out.auto += 1
-    else if (tier === 'conditional') out.conditional += 1
+    var tier4 = monitorLongTerm(p).tier4
+    if (tier4 === 'silent') out.silent += 1
+    else if (tier4 === 'background') out.background += 1
+    else if (tier4 === 'assisted') out.assisted += 1
     else out.manual += 1
+    // 旧键沿用四档映射，避免老调用方拿到 undefined
+    if (tier4 === 'silent') out.auto += 1
+    else if (tier4 === 'background') out.conditional += 1
     if (monitorTokenExpiry(p, now).state === 'expired') out.expired += 1
   })
   return out
@@ -253,6 +271,10 @@ function monitorTokenSummary(providers, now) {
 /** 卡片上那句短原因：≤30 字，长内容一律收进详情弹窗 */
 function monitorLongTermShortReason(p) {
   var lt = (p && p.longTerm) || {}
+  if (lt.reason4) {
+    var r4 = String(lt.reason4)
+    return r4.length > 30 ? r4.slice(0, 30) + '…' : r4
+  }
   var code = (lt.rootCause && lt.rootCause.code) || ''
   var map = {
     'browser-session-only': '只有浏览器登录态，会过期',
@@ -2744,10 +2766,10 @@ function MonitorView(props) {
         return d && d.level === 'urgent' && d.mustReloginBy
       }).map(function (item) { return item.name || item.id }).filter(Boolean)
       if (urgent.length) {
-        return '长期验证：' + sum.auto + ' 个真正长期 / ' + sum.conditional + ' 个半自动 / ' + sum.manual + ' 个需手动（共 ' + sum.total + ' 个站）'
+        return '长期验证：' + sum.silent + ' 完全自动 / ' + sum.background + ' 后台静默 / ' + sum.assisted + ' 需人工辅助 / ' + sum.manual + ' 需手动（共 ' + sum.total + ' 个站）'
           + ' ⚠️ ' + urgent.join('、') + ' 的令牌 24 小时内到期且无法自动续期，请在这些日期前到 Chrome 重新登录'
       }
-      return '长期验证：' + sum.auto + ' 个真正长期 / ' + sum.conditional + ' 个半自动 / ' + sum.manual + ' 个需手动（共 ' + sum.total + ' 个站）'
+      return '长期验证：' + sum.silent + ' 完全自动 / ' + sum.background + ' 后台静默 / ' + sum.assisted + ' 需人工辅助 / ' + sum.manual + ' 需手动（共 ' + sum.total + ' 个站）'
     })()),
     h('div', { className: 'sites-bar' },
       h('input', {
