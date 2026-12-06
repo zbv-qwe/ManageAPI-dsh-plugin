@@ -2028,6 +2028,28 @@ try {
         if (ltMan.cls === 'manual' && ltAuto.cls === 'ok') ok('档位配色：长期自动=绿(ok)，必须手动=橙(manual)')
         else fail('档位配色', JSON.stringify([ltMan, ltAuto]))
       }
+      // 续期链：按钮 + 每步结果 + 失败卡在哪
+      const pChain = { ...p2, renewChain: { at: '2026-12-06T05:00:00Z', final: 'failed', method: null, expiresAt: null, error: null, steps: [{ name: '账号密码登录', ok: false, error: '被验证码拦：ALTCHA' }, { name: 'refresh 刷新', ok: false, error: 'invalid refresh token' }] } }
+      const cChain = cardOf(pChain)
+      if (cChain.includes('重新尝试全链')) ok('长期验证卡有「重新尝试全链」按钮')
+      else fail('全链按钮', cChain.slice(0, 300))
+      if (cChain.includes('全链失败，卡在：')) ok('全链结果写「卡在哪一步」，不是一句「失败了」')
+      else fail('全链结果文案', cChain.slice(0, 300))
+      if (cChain.includes('✗ 账号密码登录') && cChain.includes('✗ refresh 刷新')) ok('每步 ✓/✗ 与失败原文都显示')
+      else fail('每步结果', cChain.slice(0, 360))
+      {
+        const pOk = { ...p3, renewChain: { at: '2026-12-06T05:00:00Z', final: 'renewed', method: 'login', expiresAt: '2026-12-09T00:00:00Z', steps: [{ name: '账号密码登录', ok: true, error: null }] } }
+        const cOk = cardOf(pOk)
+        if (cOk.includes('已自动续期到') && cOk.includes('账号登录')) ok('成功时写「已自动续期到 X（方法）」')
+        else fail('成功文案', cOk.slice(0, 320))
+      }
+      if (internals.monitorRenewChainSummary && internals.monitorRenewChainLines) ok('续期链渲染函数已导出（可单测）')
+      else fail('链函数导出', 'missing')
+      {
+        const proxySource = await readFile(join(root, 'lib', 'write-proxy.js'), 'utf8')
+        if (/name: '重新尝试全链'/.test(proxySource) && /renew-chain\$/.test(proxySource)) ok('写白名单放行 POST /api/providers/:id/renew-chain')
+        else fail('白名单 renew-chain', 'write-proxy 里没有这条规则')
+      }
       {
         const monSource = await readFile(join(root, 'src', 'parts', '10-monitor.js'), 'utf8')
         if (monSource.includes("cls: 'manual'") && /function monitorRootCauseText/.test(monSource)) ok('需手动用橙(manual)档，且有根因取值函数')

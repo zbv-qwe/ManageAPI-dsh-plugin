@@ -202,6 +202,39 @@ function monitorLongTermEvidence(probe) {
   return [browser, refresh, login].filter(Boolean).join(' · ')
 }
 
+/**
+ * 续期链（登录 → refresh → 重读 Chrome → 长期令牌 → 只读校验）的结果怎么讲：
+ * 成功说「已自动续期到 X」，失败说「卡在哪一步、原文是什么」。
+ */
+function monitorRenewMethodLabel(method) {
+  if (method === 'login') return '账号登录'
+  if (method === 'refresh') return 'refresh 刷新'
+  if (method === 'browser') return '浏览器登录态'
+  if (method === 'long-lived') return '长期令牌'
+  return method || '续期'
+}
+
+function monitorRenewChainSummary(chain) {
+  if (!chain) return ''
+  if (chain.final === 'renewed') {
+    return chain.expiresAt
+      ? '已自动续期到 ' + monitorStamp(chain.expiresAt) + '（' + monitorRenewMethodLabel(chain.method) + '）'
+      : '已续期（' + monitorRenewMethodLabel(chain.method) + '）'
+  }
+  var failed = (chain.steps || []).filter(function (s) { return s && s.ok === false && s.error })
+  var blocker = failed.length ? failed[failed.length - 1].error : (chain.error || '没有拿到新令牌')
+  return '全链失败，卡在：' + blocker
+}
+
+function monitorRenewChainLines(chain) {
+  if (!chain || !Array.isArray(chain.steps)) return []
+  return chain.steps
+    .filter(function (s) { return s && (s.ok !== null || s.error) })
+    .map(function (s) {
+      return (s.ok === true ? '✓' : s.ok === false ? '✗' : '·') + ' ' + s.name + (s.error ? '：' + s.error : '')
+    })
+}
+
 /** 顶部总览：几个站能自动续、几个仅手动、几个已过期。 */
 function monitorTokenSummary(providers, now) {
   var out = { total: 0, auto: 0, conditional: 0, manual: 0, expired: 0 }
@@ -241,6 +274,21 @@ function MonitorTokenCard(props) {
   var probePair = React.useState(false)
   var probeBusy = probePair[0]
   var setProbeBusy = probePair[1]
+  var chainPair = React.useState(false)
+  var chainBusy = chainPair[0]
+  var setChainBusy = chainPair[1]
+
+  // 「重新尝试全链」：依次试账号登录 / refresh / 重读 Chrome / 长期令牌 / 只读校验
+  function renewChainNow() {
+    if (chainBusy) return
+    setChainBusy(true)
+    writeOp('POST', '/api/providers/' + encodeURIComponent(p.id) + '/renew-chain', {}).then(function (res) {
+      setChainBusy(false)
+      var chain = (res && res.summary && res.summary.chain) || (res && res.chain) || res || {}
+      setResult({ ok: chain && chain.ok !== false, text: monitorRenewChainSummary(chain) || '全链没有拿到新令牌' })
+      if (typeof ctx.reload === 'function') ctx.reload()
+    })
+  }
 
   function probeNow() {
     if (probeBusy) return
@@ -346,8 +394,22 @@ function MonitorTokenCard(props) {
         title: '真跑一次 refresh→账号登录（会发请求，可能触发验证码风控），结果如实记下',
         onClick: probeNow,
       }, probeBusy ? '检测中…' : '重新检测')),
+    h('p', { className: 'token-card-meta' },
+      h('button', {
+        type: 'button',
+        className: 'ghost tiny',
+        disabled: chainBusy,
+        title: '依次试：账号登录 → refresh → 重读 Chrome 登录态 → 长期令牌 → 只读校验；任一步成功就顺延',
+        onClick: renewChainNow,
+      }, chainBusy ? '续期中…' : '重新尝试全链'),
+      monitorRenewChainSummary(p.renewChain)
+        ? ' ' + monitorRenewChainSummary(p.renewChain) + (p.renewChain.at ? ' · ' + monitorStamp(p.renewChain.at) : '')
+        : ''),
+    monitorRenewChainLines(p.renewChain).map(function (line) {
+      return h('p', { className: 'token-card-meta', key: line, style: { color: 'var(--faint)' } }, line)
+    }),
     monitorRootCauseText(p)
-      ? h('p', { className: 'token-card-meta', style: { color: 'var(--manual)' }, title: '为什么这一站还不能全自动：链条里第一个断掉、又没有替代路的那一环' }, '根因：' + monitorRootCauseText(p))
+      ? h('p', { className: 'token-card-meta', style: { color: 'var(--manual)' }, title: '为什么这一站还不能永久自动：卡在链条的哪一环' }, '根因：' + monitorRootCauseText(p))
       : null,
     monitorLongTerm(p).note
       ? h('p', { className: 'token-card-meta', style: { color: 'var(--faint)' } }, monitorLongTerm(p).note)
