@@ -2549,6 +2549,67 @@ try {
       fail('账号密码记住（预填/留空沿用）', String(err && err.message ? err.message : err))
     }
 
+    // ── needs-manual + keepOpen 之后必须继续轮询（用户实测：验证完不刷新） ──
+    try {
+      const monSrc = await readFile(join(root, 'src', 'parts', '10-monitor.js'), 'utf8')
+      const pkg = await readFile(join(root, 'lib', 'client.js'), 'utf8')
+      const verdict = internals.monitorBLoginVerdict
+      if (typeof verdict !== 'function') throw new Error('monitorBLoginVerdict 未导出')
+      // browserLogin.at 是基线的一部分：phase='captured' 会从上一次成功一直留到现在（库里 codexpert/rapid 就是这样）
+      const base = { expiresAt: '2026-12-07T09:37:00Z', status: 'invalid', browserLoginAt: '2026-12-06T12:29:13.418Z' }
+
+      const byCaptured = verdict({ browserLogin: { phase: 'captured', at: '2026-12-06T15:30:00.000Z' }, adminTokenExpiresAt: base.expiresAt, tokenStatus: 'invalid' }, base)
+      const staleCaptured = verdict({ browserLogin: { phase: 'captured', at: base.browserLoginAt }, adminTokenExpiresAt: base.expiresAt, tokenStatus: 'invalid' }, base)
+      const byExpiry = verdict({ browserLogin: { phase: 'needs-manual' }, adminTokenExpiresAt: '2026-12-09T00:00:00Z', tokenStatus: 'invalid' }, base)
+      const byToken = verdict({ browserLogin: { phase: 'needs-manual' }, adminTokenExpiresAt: base.expiresAt, tokenStatus: 'ok' }, base)
+      const stillWait = verdict({ browserLogin: { phase: 'needs-manual' }, adminTokenExpiresAt: base.expiresAt, tokenStatus: 'invalid' }, base)
+      const failed = verdict({ browserLogin: { phase: 'failed', reason: 'turnstile-timeout' }, adminTokenExpiresAt: base.expiresAt, tokenStatus: 'invalid' }, base)
+      const timedOut = verdict({ browserLogin: { phase: 'timeout' }, adminTokenExpiresAt: base.expiresAt, tokenStatus: 'invalid' }, base)
+      const gone = verdict(null, base)
+
+      if (byCaptured.kind === 'captured') ok('轮询判定①：browserLogin.phase=captured → 成功')
+      else fail('判定 captured', JSON.stringify(byCaptured))
+      if (byExpiry.kind === 'captured' && byExpiry.expiresAt === '2026-12-09T00:00:00Z') ok('轮询判定②：到期时间变化 → 成功（并带回新到期）')
+      else fail('判定 expiry', JSON.stringify(byExpiry))
+      if (byToken.kind === 'captured') ok('轮询判定③：tokenStatus 由非 ok 变 ok → 成功')
+      else fail('判定 token', JSON.stringify(byToken))
+      if (stillWait.kind === 'wait' && gone.kind === 'wait') ok('未变化 / 快照没拿到 → 继续等（不误判成功）')
+      else fail('判定 wait', JSON.stringify({ stillWait, gone }))
+      if (staleCaptured.kind === 'wait') ok('旧 captured（同一个 at）→ 继续等，不许点完就谎报成功')
+      else fail('判定 stale captured', JSON.stringify(staleCaptured))
+      if (failed.kind === 'failed' && failed.reason === 'turnstile-timeout') ok('browserLogin.phase=failed → 停表并带回后端原因')
+      else fail('判定 failed', JSON.stringify(failed))
+      if (timedOut.kind === 'timeout') ok('browserLogin.phase=timeout → 停表')
+      else fail('判定 timeout', JSON.stringify(timedOut))
+
+      if (/function startBLoginPoll\(baseline\)/.test(monSrc) && /var BLOGIN_POLL_MS = 2500/.test(monSrc) && /var BLOGIN_POLL_MAX_MS = 300000/.test(monSrc)) {
+        ok('needs-manual+keepOpen 会启动轮询：2.5s 一次、上限 5 分钟')
+      } else fail('轮询启动', 'missing startBLoginPoll/2500/300000')
+      if (/if \(keepOpen\) \{[\s\S]{0,260}startBLoginPoll\(baseline\)/.test(monSrc)) {
+        ok('只有 keepOpen=true（窗口留给用户）才进轮询；窗口没留则只提示')
+      } else fail('keepOpen 分支', 'missing startBLoginPoll inside keepOpen')
+      if (/bLoginStartRef/.test(monSrc) && /还剩 ' \+ Math\.ceil\(left \/ 60\) \+ ' 分钟/.test(monSrc)) {
+        ok('轮询期间显示剩余时间（让人知道它是活的）')
+      } else fail('剩余时间文案', 'missing')
+      const stopCount = (monSrc.match(/stopBLoginPoll\(\)/g) || []).length
+      if (/function stopBLoginPoll\(\)/.test(monSrc) && /clearTimeout\(bLoginPollRef\.current\)/.test(monSrc) && stopCount >= 3) {
+        ok('定时器能停：stopBLoginPoll 清 timeout，且在卸载/重开/切验证三处被调', stopCount + ' 处调用')
+      } else fail('定时器清理', 'stopBLoginPoll calls=' + stopCount)
+      if (/function doBrowserLogin\(\) \{[\s\S]{0,120}stopBLoginPoll\(\)/.test(monSrc) && /function startCapture\(\) \{[\s\S]{0,80}stopBLoginPoll\(\)/.test(monSrc)) {
+        ok('再次点自动登录 / 点打开站点验证 都会先停掉上一次的等待')
+      } else fail('重入清理', 'missing stopBLoginPoll in doBrowserLogin/startCapture')
+      if (/if \(elapsed > BLOGIN_POLL_MAX_MS\) \{[\s\S]{0,160}5 分钟内没检测到验证完成，窗口已关，可再点一次/.test(monSrc)) {
+        ok('5 分钟到点自动停并提示可再点一次')
+      } else fail('5 分钟超时', 'missing')
+      if (/var baseline = \{[\s\S]{0,140}adminTokenExpiresAt[\s\S]{0,80}tokenStatus/.test(monSrc)) {
+        ok('点击前记 baseline（到期 + tokenStatus），不靠猜')
+      } else fail('baseline', 'missing')
+      if (/pkg/.test('pkg') && pkg.includes('正在等你完成验证…') && pkg.includes('已在窗口里读到令牌并导入')) ok('包内已含等待与捕获成功文案')
+      else fail('包内轮询文案', 'missing')
+    } catch (err) {
+      fail('needs-manual 后轮询（验证完自动刷新）', String(err && err.message ? err.message : err))
+    }
+
     // ── 全局样式收口：内联字号/圆角/间距不再写死，颜色走令牌 ──
     try {
       const parts = ['05-overview.js', '10-monitor.js', '20-free.js', '30-gateway.js', '40-benchmark.js', '50-pricing.js', '60-decision.js', '70-probes.js', '80-usage.js']
