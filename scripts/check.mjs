@@ -4222,7 +4222,8 @@ try {
   const full = np.nativeModelEntry({ id: 'm1', name: 'M1 · vulcan', context_window: 1000000, max_tokens: 384000, input_modalities: ['text', 'image'], reasoning_efforts: ['low', 'high'] })
   if (bare && !('contextWindow' in bare) && !('maxTokens' in bare)) ok('模型条目：网关没给上下文/输出就不写字段（不填 128K）')
   else fail('模型条目缺省', JSON.stringify(bare))
-  if (full && full.name === 'M1 · vulcan' && full.contextWindow === 1000000 && full.maxTokens === 384000 && full.input.join(',') === 'text,image' && full.reasoningEfforts.join(',') === 'low,high') {
+  // 宿主 schema 要的是对象映射（low: low / high: high），不是数组——断言跟着改
+  if (full && full.name === 'M1 · vulcan' && full.contextWindow === 1000000 && full.maxTokens === 384000 && full.input.join(',') === 'text,image' && JSON.stringify(full.reasoningEfforts) === JSON.stringify({ low: 'low', high: 'high' })) {
     ok('模型条目：有真值时原样带上（camelCase / snake_case 都认）')
   } else fail('模型条目取值', JSON.stringify(full))
 
