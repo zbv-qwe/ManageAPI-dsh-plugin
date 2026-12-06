@@ -1995,8 +1995,8 @@ try {
       const c1 = cardOf(p1)
       const c2 = cardOf(p2)
       const c3 = cardOf(p3)
-      if (c1.includes('长期验证') && c1.includes('测试续期') && c1.includes('自动刷新') && c1.includes('已过期')) {
-        ok('长期验证卡：自动刷新徽章 + 已过期红标 + 测试续期按钮')
+      if (c1.includes('长期验证') && c1.includes('测试续期') && c1.includes('已过期')) {
+        ok('长期验证卡：到期红标 + 测试续期按钮（续期方式并进到期 title）')
       } else fail('长期验证卡基础', c1.slice(0, 260))
       if (c1.includes('上次续期失败') && c1.includes('详情')) ok('卡片不再内联错误原文，只指向「详情」')
       else fail('错误原文收进详情', c1.slice(0, 260))
@@ -2121,9 +2121,18 @@ try {
       const c = cardText(baseProv)
       const cNoToken = cardText({ ...baseProv, hasAdminToken: false })
 
+      // 0) 徽章不许堆成一片：状态 + 档位最多 2 个 badge 类（到期用 when 文本，不再单独一枚）
+      {
+        const badges = (c.match(/已填|未填|已失效|需手动|需人工辅助|完全自动|后台静默/g) || []).length
+        if (badges <= 3) ok('卡片徽章不堆成一片（状态 + 档位，最多 3 处）', String(badges))
+        else fail('徽章过多', String(badges) + ': ' + c.slice(0, 160))
+        const dead = cardText({ ...baseProv, tokenStatus: 'invalid' })
+        if (dead.includes('已失效')) ok('令牌被站点作废时状态徽章显示「已失效」')
+        else fail('失效态', dead.slice(0, 160))
+      }
       // 1) 一行摘要：不再有独立的「上次续期」「浏览器同步：…」元信息行
-      if (c.includes('已填') && c.includes('自动刷新') && c.includes('到期 12-20') && (c.includes('完全自动') || c.includes('长期自动') || c.includes('后台静默') || c.includes('需人工辅助') || c.includes('需手动')) && c.includes('更换') && c.includes('测试续期') && c.includes('详情')) {
-        ok('卡片一行摘要：已填 + 自动刷新 + 到期 + 档位 + 更换 / 测试续期 / 详情')
+      if (c.includes('已填') && c.includes('到期 12-20') && (c.includes('完全自动') || c.includes('长期自动') || c.includes('后台静默') || c.includes('需人工辅助') || c.includes('需手动')) && c.includes('更换') && c.includes('测试续期') && c.includes('详情')) {
+        ok('卡片一行摘要：已填 + 到期 + 档位 + 更换 / 测试续期 / 详情（不再堆「自动刷新」徽章）')
       } else fail('一行摘要元素', c.slice(0, 240))
       if (!c.includes('上次续期') && !c.includes('浏览器自动同步：')) ok('卡片不再有「上次续期 / 浏览器同步：」元信息行（收进详情/按钮 title）')
       else fail('卡片仍多行', c.slice(0, 240))
