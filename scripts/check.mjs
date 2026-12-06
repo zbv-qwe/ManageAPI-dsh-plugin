@@ -2163,24 +2163,60 @@ try {
       else fail('needConfirm 取消', 'missing')
 
       // 6) 登录窗格三个分区 + 两个新写入口白名单
-      if (monSrc.includes("tabBtn('import', '导入登录响应')") && monSrc.includes("tabBtn('long', '长期令牌')") && monSrc.includes("className: 'diagnose-text'")) {
-        ok('登录窗格含「账号密码 / 导入登录响应 / 长期令牌」三分区（粘贴框就位）')
-      } else fail('登录分区', 'missing tabs or textarea')
+      // 2026-12-06 重排：账号密码在最上 → 验证捷径 → 两个折叠区（不再用 tab 切换）
+      const _loginStart2 = monSrc.indexOf('function MonitorLoginForm')
+      const _loginSrc2 = monSrc.slice(_loginStart2, monSrc.indexOf('// ── 主视图', _loginStart2))
+      const orderOk = _loginSrc2.indexOf('accountBlock') < _loginSrc2.indexOf('captureBlock') &&
+        _loginSrc2.indexOf('captureBlock') < _loginSrc2.indexOf('importDetails')
+      if (orderOk && /rows: 2/.test(_loginSrc2) && /<summary/.test(_loginSrc2) === false && /'导入登录响应（可选）'/.test(_loginSrc2) && /'长期令牌（one-api \/ new-api）'/.test(_loginSrc2)) {
+        ok('登录窗格重排：账号密码在上 → 验证捷径一行 → 导入/长期令牌收进底部折叠区（文本框 2 行）')
+      } else fail('登录重排结构', JSON.stringify({ orderOk }))
       const { resolveWrite } = await import(pathToFileURL(join(root, 'lib', 'write-proxy.js')).href)
       const r1 = resolveWrite('POST', '/api/providers/p1/import-session')
       const r2 = resolveWrite('POST', '/api/providers/p1/long-lived-token')
       if (r1 && r2) ok('白名单放行 import-session 与 long-lived-token', r1.name + ' / ' + r2.name)
       else fail('白名单新入口', JSON.stringify({ r1, r2 }))
 
-      // 7) 登录窗格三分区渲染（tab 直达）
+      // 7) 登录窗格重排后的渲染：账号表单在最上、折叠区默认收起、入口能直达
       const loginCtx = { reload() {}, togglePane() {}, notify() {}, openLogin() {} }
       const loginOf = (tab) => textOf(internals.MonitorLoginForm({ providerId: 'p1', ctx: loginCtx, tab: tab })).replace(/\s+/g, ' ')
       const lAcc = loginOf('account')
       const lImp = loginOf('import')
       const lLong = loginOf('long')
-      if (lAcc.includes('账号密码') && lAcc.includes('登录并启用续期') && lImp.includes('导入登录响应') && lImp.includes('/api/v1/auth/login') && lLong.includes('生成长期令牌并写入')) {
-        ok('登录窗格三分区各自渲染（账号密码 / 导入登录响应 / 长期令牌）')
-      } else fail('登录三分区渲染', JSON.stringify({ lAcc: lAcc.slice(0, 80), lImp: lImp.slice(0, 80), lLong: lLong.slice(0, 80) }))
+      if (lAcc.indexOf('登录并启用续期') < lAcc.indexOf('导入登录响应（可选）') && lAcc.includes('打开站点完成验证并自动导入')) {
+        ok('登录窗格：账号密码在最上，验证捷径紧随其后，折叠区在底部')
+      } else fail('登录窗格顺序', lAcc.slice(0, 160))
+      if (lImp.includes('导入登录响应（可选）') && lImp.includes('auth/login') && lImp.includes('验证并导入') && lLong.includes('生成长期令牌并写入')) {
+        ok('折叠区内容在（导入登录响应 / 长期令牌）')
+      } else fail('折叠区内容', JSON.stringify({ lImp: lImp.slice(0, 100), lLong: lLong.slice(0, 100) }))
+      // 折叠区默认收起：details 的 open 由 tab 决定（account 时关闭）
+      const openFlags = (() => {
+        const out = []
+        const walk = (n) => {
+          if (!n || typeof n !== 'object') return
+          if (Array.isArray(n)) { n.forEach(walk); return }
+          if (typeof n.type === 'function') { walk(n.type(n.props)); return }
+          if (n.type === 'details') out.push(Boolean(n.props && n.props.open))
+          if (n.props && n.props.children !== undefined) walk(n.props.children)
+        }
+        walk(internals.MonitorLoginForm({ providerId: 'p1', ctx: loginCtx, tab: 'account' }))
+        return out
+      })()
+      const openImp = (() => {
+        let flag = null
+        const walk = (n) => {
+          if (!n || typeof n !== 'object') return
+          if (Array.isArray(n)) { n.forEach(walk); return }
+          if (typeof n.type === 'function') { walk(n.type(n.props)); return }
+          if (n.type === 'details' && flag === null) flag = Boolean(n.props && n.props.open)
+          if (n.props && n.props.children !== undefined) walk(n.props.children)
+        }
+        walk(internals.MonitorLoginForm({ providerId: 'p1', ctx: loginCtx, tab: 'import' }))
+        return flag
+      })()
+      if (openFlags.length === 2 && openFlags.every((x) => x === false) && openImp === true) {
+        ok('折叠区默认收起；从详情点「导入登录响应」进来时自动展开')
+      } else fail('折叠区开合', JSON.stringify({ openFlags, openImp }))
 
       // 7) 包内字符串（merge 过才算数）
       const pkgHas = ['长期验证', '更换', '浏览器自动同步', '导入登录响应', '长期令牌', 'MonitorTokenDetail', 'token-card-line'].filter((x) => srcPkg.includes(x))
@@ -2218,7 +2254,7 @@ try {
       if (/function stop\(\)/.test(monSrc) && /clearTimeout\(timer\)/.test(monSrc) && /if \(phase !== 'waiting'\) setCaptureBusy\(false\)/.test(monSrc)) {
         ok('任何分支都清计时器 + 恢复按钮（captured / timeout / 报错）')
       } else fail('捕获分支恢复', 'missing stop()/clearTimeout/按钮恢复')
-      const copyNeed = ['打开站点完成验证并自动导入', '等待你在浏览器完成验证…', '已抓到浏览器里的新令牌并自动导入', '没读到新令牌']
+      const copyNeed = ['打开站点完成验证并自动导入', '等待你在浏览器完成验证…', '已抓到新令牌并自动导入', '浏览器登录态已是最新', '没读到新令牌']
       const missingCopy = copyNeed.filter((x) => !monSrc.includes(x))
       if (!missingCopy.length) ok('三态文案齐：等待 / 成功 / 超时', copyNeed.join(' / '))
       else fail('捕获文案', JSON.stringify(missingCopy))
@@ -2275,6 +2311,33 @@ try {
       } else fail('包内去验证字符串', 'missing')
     } catch (err) {
       fail('去验证（manualVerifyNeeded / verifyNotices）', String(err && err.message ? err.message : err))
+    }
+
+    // ── capture 新返回：already-valid / new-token 说人话；卡片/详情补「立即同步」 ──
+    try {
+      const monSrc = await readFile(join(root, 'src', 'parts', '10-monitor.js'), 'utf8')
+      const pkg = await readFile(join(root, 'lib', 'client.js'), 'utf8')
+      if (/reason === 'already-valid'/.test(monSrc) && /浏览器登录态已是最新（令牌可用/.test(monSrc)) {
+        ok('already-valid：提示「浏览器登录态已是最新（令牌可用，到期 X）」')
+      } else fail('already-valid 文案', 'missing')
+      if (/已抓到新令牌并自动导入/.test(monSrc) && /reason: 'new-token'/.test(monSrc)) {
+        ok('new-token：提示「已抓到新令牌并自动导入」，轮询路径也带 reason')
+      } else fail('new-token 文案', 'missing')
+      if (/chain\.final === 'failed'/.test(monSrc) && /只能用到到期/.test(monSrc)) {
+        ok('令牌可用但 refresh 失效：如实说明「只能用到到期」，不伪装成功也不报失败')
+      } else fail('refresh 失败如实说明', 'missing')
+      if (/setCaptureBusy\(false\)/.test(monSrc) && /if \(phase !== 'waiting'\)/.test(monSrc)) ok('三态（captured/timeout/报错）都恢复按钮')
+      else fail('三态恢复', 'missing')
+      if (/capture: function \(\) \{ setDetailOpen\(false\); startVerify\(\) \}/.test(monSrc) && /syncBrowser: function \(\) \{ setDetailOpen\(false\); syncFromBrowser\(\) \}/.test(monSrc)) {
+        ok('详情弹窗有「去验证 / 立即同步」两个独立入口')
+      } else fail('详情独立入口', 'missing capture/syncBrowser')
+      if (/}, syncBusy \? '同步中…' : '立即同步'\)/.test(monSrc) && /title: '浏览器自动同步：' \+ syncLabel/.test(monSrc)) {
+        ok('卡片有「立即同步」按钮（同步状态仍在 title）')
+      } else fail('卡片立即同步', 'missing')
+      if (pkg.includes('立即同步') && pkg.includes('浏览器登录态已是最新')) ok('包内已含「立即同步 / 浏览器登录态已是最新」')
+      else fail('包内新字符串', 'missing')
+    } catch (err) {
+      fail('capture reason / 立即同步', String(err && err.message ? err.message : err))
     }
 
     // ── 全局样式收口：内联字号/圆角/间距不再写死，颜色走令牌 ──
