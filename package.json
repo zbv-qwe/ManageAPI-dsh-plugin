@@ -4,7 +4,7 @@
   "description": "[社区] dsh 的 ManageAPI：原生设置面板、守护进程生命周期、实时用量及流量反馈。",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/ZYH1207/dsh-manage-api.git"
+    "url": "git+https://github.com/zbv-qwe/ManageAPI-dsh-plugin.git"
   },
   "homepage": "https://github.com/ZYH1207/dsh-manage-api#readme",
   "bugs": {
