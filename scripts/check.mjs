@@ -2081,7 +2081,10 @@ try {
       // 登录按钮生命周期：不能因为请求挂住就永远停在「登录中」
       {
         const monSource = await readFile(join(root, 'src', 'parts', '10-monitor.js'), 'utf8')
-        const loginSrc = monSource.slice(monSource.indexOf('function MonitorLoginForm'), monSource.indexOf('function MonitorLoginForm') + 6000)
+        // 表单现在含三分区 + 验证捕获，长度超过 6000，切片到「主视图」分隔符为止
+        const _loginStart = monSource.indexOf('function MonitorLoginForm')
+        const _loginEnd = monSource.indexOf('// ── 主视图', _loginStart)
+        const loginSrc = monSource.slice(_loginStart, _loginEnd > _loginStart ? _loginEnd : _loginStart + 20000)
         if (/\.catch\(fail\)/.test(loginSrc) && /setBusy\(false\)[\s\S]{0,80}setErr\('登录失败：'/.test(loginSrc)) {
           ok('插件登录：任何失败/抛错都恢复按钮并显示原因（.catch(fail)）')
         } else fail('插件登录恢复', '没找到 fail 分支')
@@ -2185,6 +2188,93 @@ try {
       else fail('包内字符串', pkgHas.join(' / '))
     } catch (err) {
       fail('长期验证一行摘要/入口/登录生命周期', String(err && err.message ? err.message : err))
+    }
+
+    // ── 一键验证捕获：打开站点 → 人工验证 → 自动读 Chrome 登录态导入 ──
+    try {
+      const monSrc = await readFile(join(root, 'src', 'parts', '10-monitor.js'), 'utf8')
+      const pkg = await readFile(join(root, 'lib', 'client.js'), 'utf8')
+      const { resolveWrite, summarizeWrite } = await import(pathToFileURL(join(root, 'lib', 'write-proxy.js')).href)
+
+      const rule = resolveWrite('POST', '/api/providers/p_1/capture-login')
+      if (rule && rule.name === '验证捕获登录态') ok('白名单放行 POST /api/providers/:id/capture-login')
+      else fail('白名单 capture-login', JSON.stringify(rule))
+
+      const cap = summarizeWrite({ ok: true, phase: 'captured', captured: true, chain: { final: 'renewed', method: 'refresh' } }, {}, '/api/providers/p_1/capture-login')
+      if (cap.capture && cap.capture.phase === 'captured' && cap.capture.captured === true && cap.capture.chain.method === 'refresh') {
+        ok('捕获结果回传面板（phase / captured / chain.method）')
+      } else fail('捕获结果回传', JSON.stringify(cap))
+      const capWait = summarizeWrite({ ok: true, phase: 'timeout', captured: false }, {}, '/api/providers/p_1/capture-login')
+      if (capWait.capture && capWait.capture.phase === 'timeout' && capWait.capture.captured === false) ok('timeout 阶段也如实回传')
+      else fail('timeout 回传', JSON.stringify(capWait))
+
+      if (/CAPTURE_INTERVAL_MS = 2000/.test(monSrc) && /CAPTURE_MAX_MS = 180000/.test(monSrc)) ok('轮询节奏：每 2s 一次、最多 180s')
+      else fail('轮询参数', 'missing 2000/180000')
+      if (/timeoutMs: 200000/.test(monSrc)) ok('启动捕获请求给足 200s（不被默认 20s 提前掐断）')
+      else fail('捕获请求超时', 'missing timeoutMs: 200000')
+      if (/adminTokenTail/.test(monSrc) && /tokenRenewedAt/.test(monSrc) && /changed/.test(monSrc)) {
+        ok('捕获判定用「令牌尾号/续期时间变了」，不是盲目认为成功')
+      } else fail('捕获判定', 'missing baseline compare')
+      if (/function stop\(\)/.test(monSrc) && /clearTimeout\(timer\)/.test(monSrc) && /if \(phase !== 'waiting'\) setCaptureBusy\(false\)/.test(monSrc)) {
+        ok('任何分支都清计时器 + 恢复按钮（captured / timeout / 报错）')
+      } else fail('捕获分支恢复', 'missing stop()/clearTimeout/按钮恢复')
+      const copyNeed = ['打开站点完成验证并自动导入', '等待你在浏览器完成验证…', '已抓到浏览器里的新令牌并自动导入', '没读到新令牌']
+      const missingCopy = copyNeed.filter((x) => !monSrc.includes(x))
+      if (!missingCopy.length) ok('三态文案齐：等待 / 成功 / 超时', copyNeed.join(' / '))
+      else fail('捕获文案', JSON.stringify(missingCopy))
+
+      const loginText = textOf(internals.MonitorLoginForm({ providerId: 'p1', provider: { id: 'p1', adminTokenTail: 'abcd' }, ctx: { reload() {}, togglePane() {}, notify() {} }, tab: 'account' })).replace(/\s+/g, ' ')
+      if (loginText.includes('打开站点完成验证并自动导入')) ok('登录窗格渲染出「打开站点完成验证并自动导入」按钮')
+      else fail('捕获按钮渲染', loginText.slice(0, 200))
+      if (pkg.includes('打开站点完成验证并自动导入') && pkg.includes('capture-login')) ok('包内（lib/client.js）已含捕获按钮与端点字符串')
+      else fail('包内捕获字符串', 'missing')
+    } catch (err) {
+      fail('一键验证捕获', String(err && err.message ? err.message : err))
+    }
+
+    // ── 去验证：manualVerifyNeeded + verifyNotices 两端入口 ──
+    try {
+      const monSrc = await readFile(join(root, 'src', 'parts', '10-monitor.js'), 'utf8')
+      const pkg = await readFile(join(root, 'lib', 'client.js'), 'utf8')
+      const ctxV = { reload() {}, togglePane() {}, notify() {}, openLogin() {} }
+      const need = { id: 'p1', name: '北辰', kind: 'sub2api', hasAdminToken: true, adminTokenTail: 'abcd', tokenRenewal: null, adminTokenExpiresAt: '2026-12-08T00:00:00Z', manualVerifyNeeded: { at: '2026-12-06T00:00:00Z', reason: '站点强制 Turnstile 人机验证', expiresAt: '2026-12-08T00:00:00Z' }, longTerm: { tier: 'manual', reason: '登录需人机验证', rootCause: { code: 'captcha-login', text: '站点登录强制 Turnstile' } } }
+      const cardNeed = textOf(internals.MonitorTokenCard({ provider: need, ctx: ctxV })).replace(/\s+/g, ' ')
+      if (cardNeed.includes('去验证') && cardNeed.includes('需手动')) ok('需要验证的站：卡片出现「去验证」按钮')
+      else fail('卡片去验证按钮', cardNeed.slice(0, 240))
+      if (/function startVerify/.test(monSrc) && /monitorCaptureLogin\(p\.id, ctx/.test(monSrc)) ok('卡片「去验证」直接走 capture-login（复用共享 helper）')
+      else fail('卡片去验证接线', 'missing startVerify/helper')
+
+      // 通知中心：verifyNotices 渲染 + 去验证回调
+      const alertsCard = internals.MonitorAlertsCard({
+        verifyNotices: [{ title: '北辰 到期需要你验证一次', action: 'capture-login', providerId: 'p1', desc: '到期 12-08，剩 2 天' }],
+        alerts: [], unread: 1, busy: '', onRead() {}, onVerify() {},
+      })
+      const alertsText = textOf(alertsCard).replace(/\s+/g, ' ')
+      if (alertsText.includes('北辰 到期需要你验证一次') && alertsText.includes('去验证') && alertsText.includes('剩 2 天')) {
+        ok('通知中心渲染 verifyNotices（标题 / 描述 / 去验证按钮）')
+      } else fail('通知中心 verifyNotices', alertsText.slice(0, 260))
+      const verifyBtn = (() => {
+        let hit = null
+        const walk = (n) => {
+          if (!n || typeof n !== 'object') return
+          if (Array.isArray(n)) { n.forEach(walk); return }
+          if (typeof n.type === 'function') { walk(n.type(n.props)); return }
+          if (n.type === 'button' && JSON.stringify(n.props && n.props.children || '').includes('去验证')) hit = n.props
+          if (n.props && n.props.children !== undefined) walk(n.props.children)
+        }
+        walk(alertsCard)
+        return hit
+      })()
+      if (verifyBtn && typeof verifyBtn.onClick === 'function') ok('通知中心「去验证」按钮挂了点击回调（直连 capture-login）')
+      else fail('通知中心去验证回调', 'missing onClick')
+      if (monSrc.includes('verifyNotices: Array.isArray(state.verifyNotices)') && monSrc.includes('onVerify: runVerify')) {
+        ok('站点页把 state.verifyNotices 与 runVerify 传给通知中心')
+      } else fail('verifyNotices 接线', 'missing state.verifyNotices/onVerify')
+      if (pkg.includes('去验证') && pkg.includes('verifyNotices') && pkg.includes('manualVerifyNeeded')) {
+        ok('包内已含「去验证 / verifyNotices / manualVerifyNeeded」')
+      } else fail('包内去验证字符串', 'missing')
+    } catch (err) {
+      fail('去验证（manualVerifyNeeded / verifyNotices）', String(err && err.message ? err.message : err))
     }
 
     // ── 全局样式收口：内联字号/圆角/间距不再写死，颜色走令牌 ──

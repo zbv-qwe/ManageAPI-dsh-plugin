@@ -3076,6 +3076,63 @@ export function longTermAction(tier, rootCause, autoLogin) {
   return '点「重新尝试全链」再试一次；仍失败就手动登录一次后重新导入'
 }
 
+/**
+ * 「到期需要你验证一次」的结构化通知：两端通知中心直接渲染，不用各算一套。
+ *
+ * 同一站同一到期周期只会有一条（id 带 cycle）；用户点一下去验证、链续上之后
+ * manualVerifyNeeded 被清掉，这条通知自己就消失——不需要「已读」状态。
+ *
+ * @returns {Array<{id:string, level:'warn', action:'capture-login', providerId:string, title:string, desc:string}>}
+ */
+export function verifyNoticesOf(providers, now = Date.now()) {
+  const out = []
+  for (const p of providers || []) {
+    if (!p || !p.manualVerifyNeeded) continue
+    const mv = p.manualVerifyNeeded
+    const expiresAt = mv.expiresAt ? Date.parse(mv.expiresAt) : NaN
+    const days = Number.isFinite(expiresAt) ? Math.max(0, Math.ceil((expiresAt - now) / 86400000)) : null
+    out.push({
+      id: `verify:${p.id}:${mv.cycle || ''}`,
+      level: 'warn',
+      action: 'capture-login',
+      providerId: p.id,
+      title: `${p.name || p.id} 到期需要你验证一次`,
+      desc: [
+        Number.isFinite(expiresAt) ? `${new Date(expiresAt).toISOString().slice(0, 16).replace('T', ' ')} 到期` : '令牌临期',
+        days !== null ? `只剩 ${days} 天` : '',
+        '点一下会在浏览器打开该站，你正常登录（人机验证顺手过）后自动抓回令牌并续期',
+        mv.reason ? `上次失败：${mv.reason}` : '',
+      ].filter(Boolean).join(' · '),
+    })
+  }
+  return out
+}
+
+/**
+ * 撞上人机验证时给用户留个标记：卡片上出现「去验证」，通知中心也能看到。
+ * 同一到期周期只记一次（cycle = 到期时间），避免每个调度周期都轰炸一遍。
+ *
+ * @returns {Promise<boolean>} 这次是不是新记的（false = 同周期已记过，别重复发通知）
+ */
+export async function markManualVerify(providerId, { reason, expiresAt } = {}) {
+  const cycle = String(expiresAt || '')
+  let changed = false
+  await mutate((db) => {
+    const p = (db.providers || []).find((x) => x && x.id === providerId)
+    if (!p) return
+    const prev = p.manualVerifyNeeded
+    if (prev && prev.cycle && prev.cycle === cycle) return
+    p.manualVerifyNeeded = {
+      at: nowIso(),
+      cycle,
+      reason: String(reason || '站点要求人机验证，程序登录过不去').slice(0, 200),
+      expiresAt: expiresAt || null,
+    }
+    changed = true
+  })
+  return changed
+}
+
 /** 前端只拿状态，不拿令牌、刷新凭据或账号密码密文。 */
 export function publicProvider(p) {
   const { adminToken, loginCred, refreshTokenEnc, ...view } = p
@@ -3124,6 +3181,16 @@ export function publicProvider(p) {
           : null,
       }
     })(),
+    // 「到期需要你点一下去过验证」：链自己续不动、卡在人机验证时由后端写，
+    // 卡片据此显示「去验证」按钮，通知中心据此提醒（同一到期周期只发一次）
+    manualVerifyNeeded: p.manualVerifyNeeded && typeof p.manualVerifyNeeded === 'object'
+      ? {
+          at: p.manualVerifyNeeded.at || null,
+          reason: p.manualVerifyNeeded.reason || '',
+          expiresAt: p.manualVerifyNeeded.expiresAt || null,
+          cycle: p.manualVerifyNeeded.cycle || '',
+        }
+      : null,
     // 最近一次「续期链」结果：每步 ✓/✗ 与失败原文（只含文案，不含令牌）
     renewChain: p.renewChain && typeof p.renewChain === 'object'
       ? {

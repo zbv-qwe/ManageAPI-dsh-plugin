@@ -353,6 +353,100 @@ function MonitorTokenDetail(props) {
  * 每个站一张「长期验证」卡：能不能长期自动续、什么时候到期、上次续期结果与错误原文。
  * 只读展示 + 一个「测试续期」（只测 refresh，不触发账号登录，不会撞人机验证）。
  */
+/**
+ * 一键验证捕获（共享实现，卡片 / 登录窗格 / 通知中心都用它）。
+ *
+ * 流程：POST capture-login（后端打开系统浏览器）→ 每 2s 读一次 /state 看该站令牌是否变了
+ * （尾号或续期时间）→ 变了就算捕获成功；最多等 180s。onUpdate(phase, text) 负责把状态
+ * 交给调用方渲染，phase ∈ waiting / captured / timeout。
+ *
+ * 返回 { cancel }：组件卸载或用户取消时调它，保证计时器被清掉、不会再写状态。
+ */
+function monitorCaptureLogin(providerId, ctx, onUpdate) {
+  var CAPTURE_INTERVAL_MS = 2000
+  var CAPTURE_MAX_MS = 180000
+  var cancelled = false
+  var timer = null
+  var base = null
+  function tell(phase, text) {
+    if (!cancelled && typeof onUpdate === 'function') onUpdate(phase, text)
+  }
+  function stop() {
+    cancelled = true
+    if (timer) {
+      clearTimeout(timer)
+      timer = null
+    }
+  }
+  function finish(ok, chain, failText) {
+    stop()
+    if (ok) {
+      var method = chain && chain.method ? '（' + monitorRenewMethodLabel(chain.method) + '）' : ''
+      tell('captured', '已抓到浏览器里的新令牌并自动导入' + method + (chain && chain.expiresAt ? '，到期 ' + monitorStamp(chain.expiresAt) : ''))
+      if (ctx && typeof ctx.reload === 'function') ctx.reload()
+    } else {
+      tell('timeout', failText || '没读到新令牌：确认你在浏览器里登录的是这个站；也可以改用「导入登录响应」')
+    }
+  }
+  function findProvider(body) {
+    var inner = body && body.state ? body.state : body
+    var list = inner && Array.isArray(inner.providers) ? inner.providers : []
+    for (var i = 0; i < list.length; i += 1) if (list[i] && list[i].id === providerId) return list[i]
+    return null
+  }
+  function poll(startedAt) {
+    if (cancelled) return
+    if (Date.now() - startedAt > CAPTURE_MAX_MS) {
+      finish(false, null, '等了 3 分钟没读到新令牌：确认你登录的是这个站；也可以改用「导入登录响应」')
+      return
+    }
+    fetchJson('state?light=1').then(function (res) {
+      if (cancelled) return
+      var fresh = res && res.ok ? findProvider(res.body) : null
+      var changed = fresh && (
+        String(fresh.adminTokenTail || '') !== String((base && base.tail) || '') ||
+        String(fresh.tokenRenewedAt || '') !== String((base && base.renewedAt) || '')
+      )
+      if (changed) {
+        finish(true, {})
+        return
+      }
+      timer = setTimeout(function () { poll(startedAt) }, CAPTURE_INTERVAL_MS)
+    }).catch(function () {
+      if (!cancelled) timer = setTimeout(function () { poll(startedAt) }, CAPTURE_INTERVAL_MS)
+    })
+  }
+  // 基线：当前令牌尾号 / 续期时间，只有「变了」才算捕获
+  fetchJson('state?light=1').then(function (res) {
+    var now = res && res.ok ? findProvider(res.body) : null
+    base = { tail: now && now.adminTokenTail, renewedAt: now && now.tokenRenewedAt }
+  }).catch(function () { base = {} })
+  tell('waiting', '已用系统浏览器打开站点登录页：在里面完成人机验证并登录，这里会自动抓取新令牌（最多等 3 分钟）')
+  var startedAt = Date.now()
+  fetchJson('write', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    timeoutMs: 200000,
+    body: JSON.stringify({ method: 'POST', path: '/api/providers/' + encodeURIComponent(providerId) + '/capture-login', payload: {} }),
+  }).then(function (res) {
+    if (cancelled) return
+    var body = (res && res.body) || {}
+    var result = (body.summary && body.summary.capture) || body || {}
+    if (res && res.ok && result.phase === 'captured') {
+      finish(true, result.chain || {})
+      return
+    }
+    if (res && !res.ok) {
+      finish(false, null, (body && body.error) || (res && res.error) || '启动捕获失败')
+      return
+    }
+    poll(startedAt)
+  }).catch(function (error) {
+    finish(false, null, error && error.message ? error.message : String(error || '启动捕获失败'))
+  })
+  return { cancel: stop }
+}
+
 function MonitorTokenCard(props) {
   var p = props.provider || {}
   var ctx = props.ctx || {}
@@ -379,6 +473,28 @@ function MonitorTokenCard(props) {
   var detailPair = React.useState(false)
   var detailOpen = detailPair[0]
   var setDetailOpen = detailPair[1]
+  // 「去验证」：后端判定要实现（manualVerifyNeeded）时，卡片上直接给一键捕获
+  var verifyMsgPair = React.useState('')
+  var verifyMsg = verifyMsgPair[0]
+  var setVerifyMsg = verifyMsgPair[1]
+  var verifyBusyPair = React.useState(false)
+  var verifyBusy = verifyBusyPair[0]
+  var setVerifyBusy = verifyBusyPair[1]
+  var verifyRef = React.useRef(null)
+  React.useEffect(function () {
+    return function () {
+      if (verifyRef.current && typeof verifyRef.current.cancel === 'function') verifyRef.current.cancel()
+    }
+  }, [])
+  function startVerify() {
+    if (verifyBusy) return
+    setVerifyBusy(true)
+    setVerifyMsg('')
+    verifyRef.current = monitorCaptureLogin(p.id, ctx, function (phase, text) {
+      setVerifyMsg(text)
+      if (phase !== 'waiting') setVerifyBusy(false)
+    })
+  }
 
   // 「重新尝试全链」：依次试账号登录 / refresh / 重读 Chrome / 长期令牌 / 只读校验
   function renewChainNow() {
@@ -490,6 +606,15 @@ function MonitorTokenCard(props) {
         title: '浏览器自动同步：' + syncLabel,
         onClick: syncFromBrowser,
       }, syncBusy ? '同步中…' : '浏览器自动同步'),
+      p.manualVerifyNeeded
+        ? h('button', {
+            type: 'button',
+            className: 'badge manual',
+            style: { border: 0, cursor: 'pointer' },
+            title: (p.manualVerifyNeeded && p.manualVerifyNeeded.reason ? p.manualVerifyNeeded.reason + ' ' : '') + '点它：打开站点登录页，你完成人机验证后自动导入新令牌',
+            onClick: startVerify,
+          }, verifyBusy ? '等待验证…' : '去验证')
+        : null,
       h('button', {
         type: 'button',
         className: 'ghost tiny',
@@ -504,6 +629,9 @@ function MonitorTokenCard(props) {
         onClick: testRenew,
       }, busy ? '测试中…' : '测试续期'),
       h('button', { type: 'button', className: 'ghost tiny', onClick: function () { setDetailOpen(true) } }, '详情')),
+    verifyMsg
+      ? h('p', { className: 'hint', style: { margin: '4px 0 0', color: verifyBusy ? 'var(--muted)' : 'var(--faint)' } }, verifyMsg)
+      : null,
     result
       ? h('p', { className: 'msg-line ' + (result.ok ? 'is-ok' : 'is-err'), role: result.ok ? 'status' : 'alert' }, result.text)
       : null,
@@ -1170,12 +1298,30 @@ function MonitorAlertsCard(props) {
   var fromDaemon = Array.isArray(props.monitorAlerts)
   var rows = fromDaemon && props.monitorAlerts.length ? props.monitorAlerts : (props.alerts || []).slice(0, 40)
   var unread = monitorNum(props.unread)
-  var body = rows.length === 0
+  var verifyNotices = Array.isArray(props.verifyNotices) ? props.verifyNotices : []
+  var verifyNodes = verifyNotices.map(function (n, i) {
+    var pid = n && n.providerId
+    var busy = props.verifyBusy === pid
+    return h('div', { key: 'verify:' + (pid || i), className: 'monitor-feed-row' },
+      h('span', { className: 'dot red' }),
+      h('div', { className: 'monitor-feed-body' },
+        h('div', { className: 'monitor-feed-title' }, (n && n.title) || '需要你在浏览器里验证一次'),
+        n && n.desc ? h('div', { className: 'monitor-feed-detail' }, n.desc) : null,
+        h('div', { className: 'monitor-feed-meta' },
+          h('button', {
+            type: 'button',
+            className: 'ghost tiny',
+            disabled: busy,
+            title: '打开该站登录页，你完成人机验证后自动导入新令牌',
+            onClick: function () { if (!busy && typeof props.onVerify === 'function') props.onVerify(pid) },
+          }, busy ? '等待验证…' : '去验证'))))
+  })
+  var body = (verifyNodes.length === 0 && rows.length === 0)
     ? h('div', { className: 'empty small' },
       h('p', null, fromDaemon
         ? '还没有告警。余额低于阈值、倍率变化、同步失败都会记在这里。'
         : '没有需要处理的告警，余额、令牌和路由都正常。'))
-    : h('div', { className: 'monitor-feed-scroll' }, rows.slice(0, 40).map(function (a) {
+    : h('div', { className: 'monitor-feed-scroll' }, verifyNodes.concat(rows.slice(0, 40).map(function (a) {
         var level = a.level === 'danger' ? 'red' : 'yellow'
         var meta = [a.providerName, monitorAgo(a.at) || '刚刚'].filter(function (part) { return !!part }).join(' · ')
         return h('div', { key: a.id || a.key, className: 'monitor-feed-row' + (a.readAt ? ' read' : '') },
@@ -1184,7 +1330,7 @@ function MonitorAlertsCard(props) {
             h('div', { className: 'monitor-feed-title' }, a.title),
             a.detail ? h('div', { className: 'monitor-feed-detail' }, a.detail) : null,
             h('div', { className: 'monitor-feed-meta' }, meta)))
-      }))
+      })))
 
   var readDisabled = props.busy === 'alerts' || (unread !== null && unread <= 0)
   return h('div', { className: 'card monitor-feed-card' },
@@ -1715,7 +1861,7 @@ function monitorSiteCard(view, ctx) {
         }, '全部恢复为站点值')))) : null
 
   var loginPane = pane === 'login'
-    ? h(MonitorLoginForm, { providerId: id, name: name, ctx: ctx, tab: (ctx.loginTab && ctx.loginTab[id]) || 'account' })
+    ? h(MonitorLoginForm, { providerId: id, name: name, provider: p, ctx: ctx, tab: (ctx.loginTab && ctx.loginTab[id]) || 'account' })
     : null
 
   var pickPane = pane === 'pick' ? h(MonitorGroupPickPane, { providerId: id, name: name, ctx: ctx }) : null
@@ -1822,6 +1968,7 @@ function monitorSiteCard(view, ctx) {
  */
 function MonitorLoginForm(props) {
   var providerId = props.providerId
+  var provider = props.provider || null
   var ctx = props.ctx
   // 三个分区：账号密码 / 导入登录响应 / 长期令牌——详情弹窗的入口直接落到对应分区
   var sectionPair = React.useState(props.tab || 'account')
@@ -1863,6 +2010,35 @@ function MonitorLoginForm(props) {
 
   function errText(value) {
     return value && typeof value === 'object' && value.message ? value.message : String(value || '未知错误')
+  }
+
+  // ── 一键验证捕获：后端打开系统浏览器，你完成人机验证，共享 helper 负责轮询与导入 ──
+  var capturePhasePair = React.useState('')
+  var capturePhase = capturePhasePair[0]
+  var setCapturePhase = capturePhasePair[1]
+  var captureMsgPair = React.useState('')
+  var captureMsg = captureMsgPair[0]
+  var setCaptureMsg = captureMsgPair[1]
+  var captureBusyPair = React.useState(false)
+  var captureBusy = captureBusyPair[0]
+  var setCaptureBusy = captureBusyPair[1]
+  var captureRef = React.useRef(null)
+
+  React.useEffect(function () {
+    return function () {
+      if (captureRef.current && typeof captureRef.current.cancel === 'function') captureRef.current.cancel()
+    }
+  }, [])
+
+  function startCapture() {
+    if (captureBusy) return
+    setCaptureBusy(true)
+    setCapturePhase('waiting')
+    captureRef.current = monitorCaptureLogin(providerId, ctx, function (phase, text) {
+      setCapturePhase(phase)
+      setCaptureMsg(text)
+      if (phase !== 'waiting') setCaptureBusy(false)
+    })
   }
 
   /** 登录成功：立刻跑一次续期链，让档位/到期跟着变（不然要等下一轮调度）。 */
@@ -2045,11 +2221,28 @@ function MonitorLoginForm(props) {
     longErr ? h('p', { className: 'hint', style: { color: 'var(--danger)' } }, longErr) : null,
     h('button', { type: 'button', className: 'primary', disabled: longBusy, onClick: doLongLived }, longBusy ? '生成中…' : '生成长期令牌并写入'))
 
+  // 一键验证捕获：打开系统浏览器完成人机验证 → 自动读 Chrome 登录态导入
+  var captureBlock = h('div', { className: 'capture-box' },
+    h('div', { className: 'capture-row' },
+      h('button', {
+        type: 'button',
+        className: 'primary',
+        disabled: captureBusy,
+        title: '用系统浏览器打开该站登录页；你在里面完成人机验证后，这里每 2 秒读一次 Chrome 登录态，读到新令牌就自动导入',
+        onClick: startCapture,
+      }, captureBusy ? '等待你在浏览器完成验证…' : '打开站点完成验证并自动导入'),
+      h('span', { className: 'hint', style: { margin: 0, flex: '1 1 240px' } },
+        captureMsg || '点它会在浏览器打开该站登录页；验证完不用复制粘贴，读到新令牌就自动导入。')),
+    capturePhase === 'timeout' || capturePhase === 'captured'
+      ? h('p', { className: 'hint', style: { margin: '4px 0 0', color: capturePhase === 'captured' ? 'var(--accent)' : 'var(--danger)' } }, captureMsg)
+      : null)
+
   return h('div', { className: 'prov-detail', 'data-pane': 'login' },
     h('div', { className: 'seg seg-mini', style: { marginBottom: '8px' } },
       tabBtn('account', '账号密码'),
       tabBtn('import', '导入登录响应'),
       tabBtn('long', '长期令牌')),
+    captureBlock,
     section === 'account' ? accountBlock : section === 'import' ? importBlock : longBlock)
 }
 
@@ -2088,6 +2281,36 @@ function MonitorView(props) {
   var busyPair = React.useState('')
   var busy = busyPair[0]
   var setBusy = busyPair[1]
+  // 通知中心「去验证」：按 provider 记当前阶段（waiting/captured/timeout）
+  var verifyPhasePair = React.useState({})
+  var verifyPhase = verifyPhasePair[0]
+  var setVerifyPhase = verifyPhasePair[1]
+  var verifyRefs = React.useRef({})
+  React.useEffect(function () {
+    return function () {
+      Object.keys(verifyRefs.current || {}).forEach(function (pid) {
+        var handle = verifyRefs.current[pid]
+        if (handle && typeof handle.cancel === 'function') handle.cancel()
+      })
+      verifyRefs.current = {}
+    }
+  }, [])
+  function runVerify(providerId) {
+    if (!providerId || verifyRefs.current[providerId]) return
+    setVerifyPhase(function (prev) {
+      var next = Object.assign({}, prev)
+      next[providerId] = 'waiting'
+      return next
+    })
+    verifyRefs.current[providerId] = monitorCaptureLogin(providerId, { reload: reload }, function (phase) {
+      setVerifyPhase(function (prev) {
+        var next = Object.assign({}, prev)
+        next[providerId] = phase
+        return next
+      })
+      if (phase !== 'waiting') delete verifyRefs.current[providerId]
+    })
+  }
   var noticePair = React.useState(null)
   var notice = noticePair[0]
   var setNotice = noticePair[1]
@@ -2448,6 +2671,12 @@ function MonitorView(props) {
         unread: unreadAlerts,
         busy: busy,
         onRead: readAlerts,
+        verifyNotices: Array.isArray(state.verifyNotices) ? state.verifyNotices : [],
+        verifyBusy: (function () {
+          var ids = Object.keys(verifyPhase).filter(function (id) { return verifyPhase[id] === 'waiting' })
+          return ids.length ? ids[0] : ''
+        })(),
+        onVerify: runVerify,
       }),
       h(MonitorAnnouncementsCard, {
         announcements: Array.isArray(monitorData.announcements) ? monitorData.announcements : [],
