@@ -2006,7 +2006,7 @@ try {
       if (c3.includes('去站点后台生成长期令牌')) ok('new-api 站给「生成长期令牌」引导')
       else fail('new-api 引导', c3.slice(0, 240))
       // 根因 + 橙色档：半自动/需手动必须说清「卡在哪一环」，长期自动不说
-      const pMan = { ...p2, longTerm: { tier: 'manual', reason: 'Chrome 登录态已失效，请重新登录该站', rootCause: { code: 'browser-session-invalid', text: 'Chrome 里那份登录态已失效（401），且没有账号密码/refresh 可以自动重登' }, note: null } }
+      const pMan = { ...p2, longTerm: { tier: 'manual', reason: 'Chrome 登录态已失效，请重新登录该站', rootCause: { code: 'browser-session-invalid', text: 'Chrome 里那份登录态已失效（401），且没有账号密码/refresh 可以自动重登' }, action: '手动重新登录一次（或在 Chrome 登录后点「重新尝试全链」），拿到可续期凭据即变绿', note: null } }
       const pAuto = { ...p3, longTerm: { tier: 'auto', reason: '有账号密码，可自动重登', rootCause: null, note: null } }
       const pCond = { ...p1, longTerm: { tier: 'conditional', reason: '只存了 refresh_token，失效后需手动', rootCause: { code: 'refresh-only', text: '站点只发了短期 refresh_token、没有账号密码' }, note: null } }
       const pUnv = { ...p1, longTerm: { tier: 'auto', reason: 'Chrome 有登录态（校验超时/限流，未验证）', rootCause: null, note: '校验未完成（超时/限流），未验证——按不降级处理' } }
@@ -2020,6 +2020,10 @@ try {
       else fail('半自动根因行', cCond.slice(0, 320))
       if (!cAuto.includes('根因：')) ok('长期自动卡不显示根因（能自动就别拿理由烦用户）')
       else fail('auto 不该有根因行', cAuto.slice(0, 320))
+      if (cMan.includes('怎么变绿：手动重新登录一次')) ok('黄/橙卡写清「做哪一次动作就能变绿」')
+      else fail('怎么变绿一行', cMan.slice(0, 360))
+      if (!cAuto.includes('怎么变绿：')) ok('绿卡不写「怎么变绿」（它已经不用碰）')
+      else fail('绿卡不该有怎么变绿', cAuto.slice(0, 320))
       if (cUnv.includes('未验证') && !cUnv.includes('根因：')) ok('校验超时/限流：如实标「未验证」，不降档也不编根因')
       else fail('未验证标注', cUnv.slice(0, 320))
       {
