@@ -2519,8 +2519,10 @@ try {
       if (/React\.useState\(String\(\(provider && provider\.loginUserName\) \|\| ''\)\)/.test(monSrc)) {
         ok('账号输入框预填 provider.loginUserName（不用每次重敲）')
       } else fail('账号预填', 'missing loginUserName init')
-      if (/placeholder: \(provider && provider\.hasLoginCred\) \? '已保存（留空即沿用上次密码）'/.test(monSrc)) {
-        ok('密码框留空且 placeholder 说明「已保存（留空即沿用上次密码）」')
+      // 口径改了：库里有密码时打开窗格会**把它填进框里**（用户：「库里有密码就显示出来」），
+      // 所以 placeholder 不再是「留空即沿用」，而是「已填好，可直接登录」。
+      if (/placeholder: \(provider && provider\.hasLoginCred\) \? '已保存的密码（已填好，可直接登录）'/.test(monSrc)) {
+        ok('库里有密码时 placeholder 说明「已填好，可直接登录」')
       } else fail('密码 placeholder', 'missing')
       if (/var hasSaved = Boolean\(provider && provider\.hasLoginCred\)/.test(monSrc) && /!user\.trim\(\) && !pass && !hasSaved/.test(monSrc)) {
         ok('已保存凭据时允许密码留空直接登录')
@@ -2543,7 +2545,7 @@ try {
       if (acc && acc.value === 'zhengzhihao233@gmail.com' && pwd && pwd.value === '' && String(pwd.placeholder).includes('已保存')) {
         ok('渲染验证：账号预填、密码空且提示「已保存」')
       } else fail('登录窗格预填渲染', JSON.stringify({ acc: acc && acc.value, pwd: pwd && pwd.value, ph: pwd && pwd.placeholder }))
-      if (pkg.includes('已保存（留空即沿用上次密码）') && pkg.includes('loginUserName')) ok('包内已含预填与「已保存」文案')
+      if (pkg.includes('已保存的密码（已填好，可直接登录）') && pkg.includes('loginUserName')) ok('包内已含预填与「已填好」文案')
       else fail('包内预填字符串', 'missing')
     } catch (err) {
       fail('账号密码记住（预填/留空沿用）', String(err && err.message ? err.message : err))
@@ -3237,6 +3239,218 @@ try {
   if (proxySrc.indexOf("method: 'PATCH'") >= 0 && proxySrc.indexOf('/^\\/api\\/providers\\/[\\w-]+$/') >= 0) {
     ok('写代理白名单放行 PATCH /api/providers/:id（标注能存下来）')
   } else fail('白名单', '没放行 PATCH providers')
+}
+
+// ── 后台浏览器登录：能取消（含空凭据不发请求）──────────────────────────
+{
+  const monitorSrc = await readFile(join(root, 'src', 'parts', '10-monitor.js'), 'utf8')
+  const vm = await import('node:vm')
+
+  /** 从源码里切出一个函数（按下一个函数的注释/定义做右界） */
+  const sliceFn = (name, endMarker) => {
+    const start = monitorSrc.indexOf(`function ${name}(`)
+    const end = monitorSrc.indexOf(endMarker, start)
+    return start >= 0 && end > start ? monitorSrc.slice(start, end) : ''
+  }
+
+  // ① 运行中一定有可点的取消入口（含 needs-manual 等待期）
+  if (/var cancelable = bLoginBusy \|\| bLoginPhase === 'running' \|\| bLoginPhase === 'needs-manual'/.test(monitorSrc)) {
+    ok('取消入口在「登录中 / running / 等待你验证」三种状态都可用')
+  } else fail('取消入口可见性', 'cancelable 条件不对')
+  if (/onClick: cancelBrowserLoginRun/.test(monitorSrc) && /cancelBusy \? '取消中…' : '取消'/.test(monitorSrc)) {
+    ok('有「取消」按钮且点了走 cancelBrowserLoginRun')
+  } else fail('取消按钮', '没接线')
+
+  // ② 点取消发的是 POST .../browser-login/cancel，且**先停表再发请求**
+  {
+    const fnSrc = sliceFn('cancelBrowserLoginRun', '  function doBrowserLogin(')
+    const seq = []
+    let sentPath = ''
+    let sentMethod = ''
+    const sandbox = {
+      cancelBusy: false,
+      setCancelBusy: () => {},
+      setBLoginBusy: () => {},
+      setBLoginPhase: (v) => { sandbox.__phase = v },
+      setBLoginMsg: (v) => { sandbox.__msg = v },
+      ctx: {},
+      providerId: 'p-cancel-test',
+      encodeURIComponent,
+      stopBLoginPoll: () => { seq.push('stopPoll') },
+      fetchJson: (channel, opts) => {
+        seq.push('fetch')
+        const body = JSON.parse(opts.body)
+        sentMethod = body.method
+        sentPath = body.path
+        return Promise.resolve({ ok: true, status: 200, body: { ok: true, cancelled: true } })
+      },
+    }
+    if (!fnSrc) fail('cancelBrowserLoginRun 存在', '没找到函数')
+    else {
+      vm.createContext(sandbox)
+      vm.runInContext(fnSrc, sandbox)
+      sandbox.cancelBrowserLoginRun()
+      await new Promise((r) => setTimeout(r, 30))
+      if (sentMethod === 'POST' && /\/api\/providers\/p-cancel-test\/browser-login\/cancel$/.test(sentPath)) {
+        ok('取消走 POST /api/providers/:id/browser-login/cancel')
+      } else fail('取消请求', JSON.stringify({ sentMethod, sentPath }))
+      if (seq[0] === 'stopPoll' && seq[1] === 'fetch') ok('先 stopBLoginPoll 再发取消请求（等待期也能停）')
+      else fail('取消顺序', JSON.stringify(seq))
+      if (sandbox.__msg === '已取消（后台浏览器已关，令牌没动）') ok('取消成功后文案落到「已取消（后台浏览器已关，令牌没动）」')
+      else fail('取消文案', String(sandbox.__msg))
+
+      // 404（其实已经结束）也必须落到明确文案且恢复按钮
+      let restored = null
+      sandbox.cancelBusy = false
+      sandbox.setBLoginBusy = (v) => { restored = v }
+      sandbox.fetchJson = () => Promise.resolve({ ok: false, status: 404, error: '这个站现在没有在跑后台登录' })
+      sandbox.cancelBrowserLoginRun()
+      await new Promise((r) => setTimeout(r, 30))
+      if (restored === false && /已经结束了/.test(String(sandbox.__msg))) ok('取消 404 → 按钮恢复且提示「已经结束了」')
+      else fail('404 恢复', JSON.stringify({ restored, msg: sandbox.__msg }))
+    }
+  }
+
+  // 写代理必须放行 /browser-login/cancel，否则点取消会被 403 挡回来（feature 等于没有）
+  {
+    const proxySrc = await readFile(join(root, 'lib', 'write-proxy.js'), 'utf8')
+    const cancelRule = /method: 'POST', pattern: \/\^\\\/api\\\/providers\\\/\[\\w-\]\+\\\/browser-login\\\/cancel\$\//.test(proxySrc)
+      || /browser-login\\\/cancel\$\//.test(proxySrc)
+    if (cancelRule) ok('写代理放行 POST .../browser-login/cancel（不然取消会被 403）')
+    else fail('取消白名单', 'write-proxy 没放行 cancel')
+    if (/summary\.cancelled/.test(proxySrc)) ok('取消结果有 summary（面板能读到 ok/cancelled）')
+    else fail('取消 summary', 'missing')
+  }
+
+  // ③ 后端回 phase=cancelled 时的文案与按钮恢复
+  if (/phase === 'cancelled'[\s\S]{0,80}已取消（令牌没有改动）/.test(monitorSrc)) {
+    ok('phase=cancelled → 文案「已取消（令牌没有改动）」')
+  } else fail('cancelled 分支', '没找到')
+
+  // ④ 空账号/空密码且库里没存过 → 一个请求都不发
+  {
+    // doBrowserLogin 现在把「没凭据就别开始」抽成了 helper，两段一起装进沙箱
+    const helperSrc = sliceFn('blockBrowserLoginWithoutCredentials', '  function doBrowserLogin(')
+    const fnSrc = helperSrc + sliceFn('doBrowserLogin', '  function startCapture(')
+    const calls = []
+    const sandbox = {
+      bLoginBusy: false,
+      user: '',
+      pass: '',
+      provider: { hasLoginCred: false },
+      providerId: 'p-empty-test',
+      providerId2: '',
+      setBLoginBusy: (v) => { sandbox.__busy = v },
+      setBLoginPhase: (v) => { sandbox.__phase = v },
+      setBLoginMsg: (v) => { sandbox.__msg = v },
+      stopBLoginPoll: () => {},
+      startBLoginPoll: () => {},
+      ctx: {},
+      monitorBrowserLoginPayload: () => ({}),
+      monitorStamp: () => '',
+      monitorRenewMethodLabel: () => '',
+      encodeURIComponent,
+      fetchJson: (channel, opts) => { calls.push(opts); return new Promise(() => {}) /** 永不返回：模拟长跑 */ },
+    }
+    if (!fnSrc) fail('doBrowserLogin 存在', '没找到')
+    else {
+      vm.createContext(sandbox)
+      vm.runInContext(fnSrc, sandbox)
+      sandbox.doBrowserLogin()
+      await new Promise((r) => setTimeout(r, 20))
+      if (calls.length === 0 && /先在账号密码区填一次/.test(String(sandbox.__msg))) {
+        ok('空账号空密码且无已保存凭据 → 不发请求，直接提示「先在账号密码区填一次」')
+      } else fail('空凭据拦截', JSON.stringify({ calls: calls.length, msg: sandbox.__msg }))
+
+      // 填了账号密码就该真的发出去（证明上面不是永远不发）
+      sandbox.user = 'e2e@example.com'
+      sandbox.pass = 'pw'
+      sandbox.doBrowserLogin()
+      await new Promise((r) => setTimeout(r, 20))
+      if (calls.length === 1 && /\/browser-login$/.test(JSON.parse(calls[0].body).path)) {
+        ok('填了账号密码后正常发起 browser-login（拦截不是永真）')
+      } else fail('正常发起', JSON.stringify({ calls: calls.length }))
+    }
+  }
+}
+
+// ── 库里的密码要显示出来（login-credential）──────────────────────────
+{
+  const monitorSrc = await readFile(join(root, 'src', 'parts', '10-monitor.js'), 'utf8')
+  const routesSrc = await readFile(join(root, 'lib', 'routes.js'), 'utf8')
+  const vm = await import('node:vm')
+
+  // ① 打开窗格会去拉 login-credential（独立接口，不在 /api/state 里）
+  if (monitorSrc.indexOf("'/login-credential'") >= 0 && monitorSrc.indexOf("fetchJson('providers/' + encodeURIComponent(providerId)") >= 0) {
+    ok('打开登录窗格会拉 GET /api/providers/:id/login-credential')
+  } else fail('拉凭据', '没找到 login-credential 请求')
+  if (!/loginCredential.*publicProvider/.test(monitorSrc) && /not.*api\/state/i.test(monitorSrc) === false) ok('凭据走单独接口（状态轮询里不带密码）')
+  else fail('凭据通道', '疑似塞进 state')
+
+  // ② 读路由必须放行，否则这条功能是死的
+  if (routesSrc.indexOf('providers\\/[\\w-]+\\/login-credential$') >= 0) {
+    ok('host 路由放行 GET /api/manage-api/providers/:id/login-credential')
+  } else fail('读路由', 'routes.js 没放行 login-credential')
+
+  // ③ 真跑 effect 的 then 逻辑：有密码填进去 / 用户改过不覆盖 / null 留空 / 404 静默
+  {
+    // 把那段 React.useEffect(function () { ... }, [providerId]) 的函数体原样抠出来跑
+    const credAt = monitorSrc.indexOf("'/login-credential'")
+    const effAt = monitorSrc.lastIndexOf('React.useEffect(function () {', credAt)
+    const effEnd = monitorSrc.indexOf('}, [providerId])', effAt)
+    const effBody = effAt > 0 && effEnd > effAt
+      ? monitorSrc.slice(monitorSrc.indexOf('{', effAt) + 1, effEnd)
+      : ''
+    const run = async ({ body, ok = true, edited = false, existingUser = '' }) => {
+      const seen = { pass: null, note: '', user: null }
+      const sandbox = {
+        providerId: 'p-cred-test',
+        user: existingUser,
+        passEdited: edited,
+        userEdited: false,
+        setPassEdited: () => {},
+        setUserEdited: () => {},
+        setCredNote: (v) => { seen.note = v },
+        setPass: (v) => { seen.pass = v },
+        setUser: (v) => { seen.user = v },
+        encodeURIComponent,
+        React: {
+          useState: (init) => [init, () => {}],
+          useEffect: (fn) => { sandbox.__effect = fn },
+        },
+        fetchJson: () => Promise.resolve({ ok, status: ok ? 200 : 404, body }),
+      }
+      vm.createContext(sandbox)
+      if (!effBody) throw new Error('没抠出 effect 本体')
+      // 直接把函数体包成函数执行（它内部会调 fetchJson().then(...)）
+      const fn = vm.runInContext('(function () {' + effBody + '\n})', sandbox)
+      fn()
+      await new Promise((r) => setTimeout(r, 30))
+      return seen
+    }
+
+    const withPwd = await run({ body: { user: 'e2e@example.com', password: 'stored-pw' } })
+    if (withPwd.pass === 'stored-pw') ok('库里存过密码 → 打开窗格直接填进密码框')
+    else fail('填密码', JSON.stringify(withPwd))
+    if (/已填入库里保存的密码/.test(withPwd.note)) ok('填上时给一行「已填入库里保存的密码；要换就改这个框」')
+    else fail('填上时提示', withPwd.note)
+
+    const edited = await run({ body: { user: 'e2e@example.com', password: 'stored-pw' }, edited: true })
+    if (edited.pass === null) ok('用户已经在改密码框 → 异步返回不覆盖')
+    else fail('不覆盖', JSON.stringify(edited))
+
+    const empty = await run({ body: { user: null, password: null } })
+    if (empty.pass === null && /留空 = 沿用/.test(empty.note)) ok('库里没有密码 → 框留空并提示「留空 = 沿用」')
+    else fail('空凭据', JSON.stringify(empty))
+
+    const notFound = await run({ body: { error: 'not found' }, ok: false })
+    if (notFound.pass === null && notFound.note === '') ok('接口 404 → 静默退回，不填也不弹错')
+    else fail('404 静默', JSON.stringify(notFound))
+
+    const broken = await run({ body: { user: 'e2e@example.com', password: null, error: '凭据解不开，请重新填一次' } })
+    if (/解不开/.test(broken.note)) ok('凭据解不开 → 提示重新填一次（不静默）')
+    else fail('坏凭据提示', broken.note)
+  }
 }
 
 // ── 结果 ────────────────────────────────────────────────────────────
