@@ -6,11 +6,10 @@
       name: dsh-manage-api
       config:
         port: 4319
-        # 首次加载不自己拉 daemon：本机 4319 通常已经在跑（launchd 托管），
-        # attach 上去即可。autoStart=true 会在没有 daemon 时 spawn 一个，
-        # 有配置写错（端口/运行时目录）的风险，默认关掉，需要时在面板里开。
-        autoStart: false
-        # runtimeDir 留空 = 交给 lib/runtime.js 自己按「dependency → 内嵌 → 同仓」
+        # 插件自带 runtime/ 之后，默认自己拉 daemon：已有实例就 attach，
+        # 没有才 spawn 内嵌那份（端口可配）。只装插件就能用。
+        autoStart: true
+        # runtimeDir 留空 = 交给 lib/runtime.js 自己按「内嵌 → dependency → 同仓」
         # 顺序探测。以前这里写死了一台开发机的绝对路径，换台机器就指向不存在的
         # 目录，加载时连不上、还可能起第二个 daemon 抢锁。要覆盖就填自己的绝对路径。
         runtimeDir: ""

@@ -316,6 +316,71 @@ try {
     void entryById
   }
 
+  // ── 推理档位：只有拿到确切档位 id 才声明，且只对声明过的模型发 reasoning_effort ──
+  //
+  // 三段都要钉住：
+  //   ① 网关行写 reasoning:true 但没给档位 id → 不声明（否则宿主给出可选档位、实际发不出去）
+  //   ② 有档位 → 声明成宿主认识的 [{id,name}]，并按模型记下来
+  //   ③ 真发请求时：声明过的模型带 reasoning_effort，没声明的不带（避免上游 400）
+  {
+    const { ManageApiAdapter, toChatRequest, describeReasoningEfforts } = await import(
+      pathToFileURL(join(root, 'lib', 'llm-adapter.js')).href
+    )
+    const rows = [
+      { id: 'think-model', object: 'model', name: 'Think', reasoning: true, reasoning_efforts: ['low', 'high', 'high', ''] },
+      { id: 'toggle-only', object: 'model', name: 'ToggleOnly', reasoning: true },
+      { id: 'plain-model', object: 'model', name: 'Plain' },
+    ]
+    const seen = []
+    const fakeFetch = async (url, init) => {
+      seen.push({ url: String(url), init })
+      if (String(url).endsWith('/models')) return { ok: true, json: async () => ({ data: rows }) }
+      return new Response('data: {"choices":[{"delta":{"content":"hi"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n', {
+        status: 200, headers: { 'content-type': 'text/event-stream' },
+      })
+    }
+    const adapter = new ManageApiAdapter({
+      baseUrl: 'http://127.0.0.1:4319/v1', apiKey: 'fake-gateway-key', fetchImpl: fakeFetch,
+    })
+    const listed = await adapter.listModels('manage-api-gw')
+    const think = listed.find((m) => m.id === 'think-model')
+    const toggle = listed.find((m) => m.id === 'toggle-only')
+    const plain = listed.find((m) => m.id === 'plain-model')
+    if (think && think.reasoning && think.reasoning.efforts.map((e) => e.id).join(',') === 'low,high') {
+      ok('有档位 id → 声明 reasoning（重复/空值已去重）', JSON.stringify(think.reasoning))
+    } else fail('声明 reasoning', JSON.stringify(think && think.reasoning))
+    if (think && think.reasoning.efforts.every((e) => e.name && e.name.length > 0)) ok('每个档位都有界面名（不会只剩 id）')
+    else fail('档位界面名', JSON.stringify(think && think.reasoning))
+    if (toggle && !toggle.reasoning) ok('只有 reasoning:true、没有档位 id → 不声明（不标假能力）')
+    else fail('无档位不声明', JSON.stringify(toggle))
+    if (plain && !plain.reasoning) ok('没有推理标记的模型不声明')
+    else fail('无推理标记不声明', JSON.stringify(plain))
+
+    seen.length = 0
+    const thinkCall = await adapter.prepareCall('manage-api-gw', 'think-model')
+    for await (const _c of thinkCall.stream({ model: 'think-model', messages: [{ role: 'user', content: 'hi' }], reasoningEffort: 'high' })) { /* 只看请求 */ }
+    const thinkBody = JSON.parse(seen.find((c) => c.url.endsWith('/chat/completions')).init.body)
+    if (thinkBody.reasoning_effort === 'high') ok('声明过的模型：请求体带 reasoning_effort=high')
+    else fail('reasoning_effort 透传', JSON.stringify(thinkBody))
+
+    seen.length = 0
+    const plainCall = await adapter.prepareCall('manage-api-gw', 'plain-model')
+    for await (const _c of plainCall.stream({ model: 'plain-model', messages: [{ role: 'user', content: 'hi' }], reasoningEffort: 'high' })) { /* 只看请求 */ }
+    const plainBody = JSON.parse(seen.find((c) => c.url.endsWith('/chat/completions')).init.body)
+    if (plainBody && plainBody.reasoning_effort === undefined) ok('没声明推理的模型：即使宿主给了档位也不发（不给上游 400 的机会）')
+    else fail('不支持时不发 reasoning_effort', JSON.stringify(plainBody))
+
+    const pure = toChatRequest({ model: 'm', messages: [], reasoningEffort: ' medium ' }, { stream: false })
+    if (pure.reasoning_effort === 'medium') ok('toChatRequest 透传 reasoning_effort（去空白）')
+    else fail('toChatRequest 透传', JSON.stringify(pure))
+    const pureNone = toChatRequest({ model: 'm', messages: [] }, { stream: false })
+    if (!('reasoning_effort' in pureNone)) ok('没有档位时不写 reasoning_effort 键')
+    else fail('无档位不写键', JSON.stringify(pureNone))
+    const dedup = describeReasoningEfforts(['low', 'low', ' '])
+    if (dedup.length === 1 && dedup[0].id === 'low' && dedup[0].name === 'Low') ok('档位去重 + 生成界面名')
+    else fail('档位去重', JSON.stringify(dedup))
+  }
+
   // ── 收尾：adapter + 声明 + 发现三条都要在（各管一段，缺一条就只剩一半）──
   // 上一版把声明那条撤了，理由是「列表里不显示」——真实原因不在这条路上：
   // 设置镜像只收 volatile 字段，而插件没导 Config 时根本没有命名空间，前端 store
@@ -577,13 +642,13 @@ try {
     else ok('cordis.patch.yml 不含 Windows 盘符路径')
     if (/^\s*runtimeDir:\s*""\s*$/m.test(patch)) ok('runtimeDir 默认为空（交给 lib/runtime.js 探测）')
     else fail('runtimeDir 默认为空', '没找到 runtimeDir: ""')
-    if (/^\s*autoStart:\s*false\s*$/m.test(patch)) ok('patch 里 autoStart 默认 false')
-    else fail('patch 里 autoStart 默认 false', patch.slice(0, 200))
+    // 内嵌 runtime 之后默认自己拉 daemon（已有实例 attach，没有才 spawn）
+    if (/^\s*autoStart:\s*true\s*$/m.test(patch)) ok('patch 里 autoStart 默认 true（自带 runtime 后默认自起）')
+    else fail('patch 里 autoStart 默认 true', patch.slice(0, 200))
 
     const idxSrc = await readFile(join(root, 'lib', 'index.js'), 'utf8')
-    if (/port:\s*4319,\s*\n\s*\/\*\*[\s\S]{0,400}?\*\/\s*\n\s*autoStart:\s*false,/.test(idxSrc) || /autoStart:\s*false,/.test(idxSrc)) {
-      ok('代码默认 autoStart 也是 false')
-    } else fail('代码默认 autoStart 也是 false', 'DEFAULT_CONFIG 仍是 true')
+    if (/autoStart:\s*true,/.test(idxSrc)) ok('代码默认 autoStart 也是 true')
+    else fail('代码默认 autoStart 也是 true', 'DEFAULT_CONFIG 仍是 false')
 
     // package.json 的 bundle patch 与 client 声明必须指向真实文件
     const pkg = JSON.parse(await readFile(join(root, 'package.json'), 'utf8'))
@@ -2368,6 +2433,62 @@ try {
   }
 } catch (err) {
   fail('前端数据层不变量', String(err && err.message ? err.message : err))
+}
+
+// ── 浏览器静默同步：白名单 + 站点卡 ─────────────────────────────────
+{
+  const proxySrc = await readFile(join(root, 'lib', 'write-proxy.js'), 'utf8')
+  const monitorSrc = await readFile(join(root, 'src', 'parts', '10-monitor.js'), 'utf8')
+  if (/sync-from-browser/.test(proxySrc)) ok('写白名单放行 sync-from-browser（否则面板点不动）')
+  else fail('写白名单放行 sync-from-browser', 'WRITE_RULES 里没有')
+  if (/muse|浏览器自动同步/.test(monitorSrc) && /浏览器自动同步/.test(monitorSrc)) ok('站点卡显示「浏览器自动同步」状态')
+  else fail('站点卡显示浏览器同步状态', '没找到文案')
+  for (const [label, needle] of [
+    ['已同步', "syncPhase === 'synced'"],
+    ['未找到登录态引导', '在 Chrome 里登录该站一次即可'],
+    ['失败原因', "syncPhase === 'failed'"],
+  ]) {
+    if (monitorSrc.includes(needle)) ok(`浏览器同步状态覆盖：${label}`)
+    else fail(`浏览器同步状态覆盖：${label}`, needle)
+  }
+  if (/syncFromBrowser/.test(monitorSrc) && /\/sync-from-browser/.test(monitorSrc)) ok('「立即同步」按钮真的打 sync-from-browser')
+  else fail('「立即同步」按钮接线', '没找到')
+}
+
+// ── 插件自带运行时（内嵌 runtime/）────────────────────────────────────
+{
+  const pkg = JSON.parse(await readFile(join(root, 'package.json'), 'utf8'))
+  if (Array.isArray(pkg.files) && pkg.files.includes('runtime')) ok('package.json#files 带上 runtime/（否则打包会漏掉后端）')
+  else fail('files 带 runtime', JSON.stringify(pkg.files))
+  if (pkg.scripts && pkg.scripts['pack:runtime']) ok('npm run pack:runtime 可复现打包')
+  else fail('pack:runtime 脚本', '没找到')
+
+  const runtime = await import(pathToFileURL(join(root, 'lib', 'runtime.js')).href)
+  // 仓库里现在有 runtime/，resolveRuntimeDir 必须优先用它而不是 npm 上的旧依赖
+  const resolved = runtime.resolveRuntimeDir('')
+  if (resolved.source === 'embedded') ok('resolveRuntimeDir 优先内嵌 runtime（不被旧 manage-api 依赖抢先）', resolved.dir)
+  else fail('优先内嵌 runtime', JSON.stringify({ source: resolved.source, dir: resolved.dir, tried: resolved.tried }))
+  // 回归：仓库真实落点是 core/store/store.js，少写一层会让三条探测全灭
+  if (runtime.isRuntimeDir(join(root, 'runtime'))) ok('isRuntimeDir 认 core/store/store.js 布局')
+  else fail('isRuntimeDir 认 core/store/store.js', '返回 false')
+  if (existsSync(join(root, 'runtime', 'daemon', 'index.js')) && existsSync(join(root, 'runtime', 'core', 'store', 'store.js'))) {
+    ok('内嵌 runtime 含 daemon/index.js 与 core/store/store.js')
+  } else fail('内嵌 runtime 结构', '缺入口文件')
+  if (existsSync(join(root, 'runtime', 'web', 'index.html'))) ok('内嵌 runtime 自带原版 web 面板')
+  else fail('内嵌 runtime 自带 web', '缺 web/index.html')
+  if (existsSync(join(root, 'runtime', 'VERSION'))) {
+    const version = JSON.parse(await readFile(join(root, 'runtime', 'VERSION'), 'utf8'))
+    if (version && version.pluginVersion) ok('runtime/VERSION 记录来源（版本+commit）', `${version.pluginVersion} @ ${version.commit || '?'}`)
+    else fail('runtime/VERSION 内容', JSON.stringify(version))
+  } else fail('runtime/VERSION 存在', '没有（插件新后端旧无从判断）')
+  if (!existsSync(join(root, 'runtime', 'node_modules')) && !existsSync(join(root, 'runtime', 'test'))) {
+    ok('runtime 只装代码（无 node_modules / 测试目录）')
+  } else fail('runtime 内容', '混进了 node_modules 或 test')
+  // 用户数据绝不能进包
+  for (const name of ['db.json', 'master.key', 'audit']) {
+    if (!existsSync(join(root, 'runtime', name))) ok(`runtime 不含用户数据：${name}`)
+    else fail(`runtime 不含用户数据：${name}`, '被打进包了')
+  }
 }
 
 // ── 结果 ────────────────────────────────────────────────────────────

@@ -32,6 +32,7 @@
   },
   "files": [
     "lib",
+    "runtime",
     "locale",
     "icon.svg",
     "cordis.patch.yml",
@@ -63,6 +64,7 @@
   },
   "scripts": {
     "check": "node scripts/check.mjs",
+    "pack:runtime": "node scripts/pack-runtime.mjs",
     "theme:vendor": "node tools/vendor-theme.mjs",
     "theme:embed": "node tools/embed-theme.mjs",
     "theme": "node tools/vendor-theme.mjs && node tools/embed-theme.mjs",

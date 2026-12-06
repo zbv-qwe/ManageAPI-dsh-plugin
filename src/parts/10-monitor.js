@@ -160,6 +160,39 @@ function MonitorTokenCard(props) {
   var resultPair = React.useState(null)
   var result = resultPair[0]
   var setResult = resultPair[1]
+  // 浏览器静默同步：daemon 直接读本机 Chrome 的 Local Storage，面板只发一次请求
+  var syncPair = React.useState(false)
+  var syncBusy = syncPair[0]
+  var setSyncBusy = syncPair[1]
+  var sync = p.browserSync || null
+  var syncPhase = sync && sync.phase ? String(sync.phase) : ''
+  var syncLabel =
+    syncPhase === 'synced'
+      ? '已同步 ' + (sync.at ? monitorStamp(sync.at) : '') + (sync.source ? '（' + sync.source + '）' : '')
+      : syncPhase === 'failed'
+        ? '失败：' + (sync.error || '未知原因')
+        : syncPhase === 'not-found'
+          ? '未找到登录态（在 Chrome 里登录该站一次即可）'
+          : '还没同步过'
+
+  function syncFromBrowser() {
+    if (syncBusy) return
+    setSyncBusy(true)
+    writeOp('POST', '/api/providers/' + encodeURIComponent(p.id) + '/sync-from-browser', {}).then(function (res) {
+      setSyncBusy(false)
+      var summary = (res && res.summary) || {}
+      var state = (res && res.state) || null
+      void state
+      if (res && res.ok && summary.found && summary.ok !== false) {
+        setResult({ ok: true, text: '已从浏览器同步' + (summary.source ? '（' + summary.source + '）' : '') + (summary.expiresAt ? ' · 到期 ' + monitorStamp(summary.expiresAt) : '') })
+      } else if (res && res.ok && summary.found === false) {
+        setResult({ ok: false, text: '浏览器里没找到该站的登录态：在 Chrome 里打开该站登录一次即可' })
+      } else {
+        setResult({ ok: false, text: '同步失败：' + (summary.error || (res && res.error) || '未知原因') })
+      }
+      if (typeof ctx.reload === 'function') ctx.reload()
+    })
+  }
 
   function testRenew() {
     if (busy) return
@@ -212,6 +245,18 @@ function MonitorTokenCard(props) {
       { className: 'token-card-meta' },
       '到期 ' + (expiry.state === 'unknown' ? '未知' : expiry.text),
       ' · 上次续期 ' + lastRenew + '（' + renewState + '）',
+    ),
+    h(
+      'div',
+      { className: 'token-card-meta' },
+      '浏览器自动同步：' + syncLabel,
+      h('button', {
+        type: 'button',
+        className: 'ghost tiny',
+        disabled: syncBusy,
+        title: '让网关读取本机 Chrome 的 Local Storage，把该站登录态静默导入（只读，不外发）',
+        onClick: syncFromBrowser,
+      }, syncBusy ? '同步中…' : '立即同步'),
     ),
     p.tokenRenewError
       ? h('p', { className: 'token-card-err', title: p.tokenRenewError }, '上次失败：' + p.tokenRenewError)
