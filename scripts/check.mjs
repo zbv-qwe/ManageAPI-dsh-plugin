@@ -906,7 +906,7 @@ try {
       ['KeysTab（Key 列表）', () => internals.KeysTab({ state: fixtureState, onReload() {} })],
       ['SiteWizard（第 1 步）', () => internals.SiteWizard({ busy: false, onSubmit() {}, onCancel() {} })],
       ['MainPanel（中央主面板）', () => internals.MainPanel({})],      ['PanelSection（设置页分区）', () => internals.PanelSection({})],
-      ...['MonitorView', 'FreeView', 'PricesView', 'DecisionView', 'ProbesView', 'GatewayView', 'UsageView', 'BenchmarkView'].map((name) => [
+      ...['MonitorView', 'FreeView', 'DecisionView', 'ProbesView', 'GatewayView', 'UsageView', 'BenchmarkView'].map((name) => [
         name + '（真实信封）',
         () => {
           const fn = internals[name]
@@ -936,12 +936,14 @@ try {
       }
     }
 
-    // ── 左栏 tab 顺序（9 个；2026-11-02 接入页挪到第 2 位，与网页版顺序分叉）──
+    // ── 左栏 tab 顺序（8 个；2026-12-06 比价页并入智能决策，独立比价页已删）──
     try {
       const ids = (internals.TABS || []).map((t) => t.id)
-      const want = ['overview', 'gateway', 'monitor', 'free', 'pricing', 'decision', 'probes', 'usage', 'benchmark']
-      if (ids.join(',') === want.join(',')) ok('左栏 9 个 tab 顺序（接入页第 2）', ids.join(' '))
+      const want = ['overview', 'gateway', 'monitor', 'free', 'decision', 'probes', 'usage', 'benchmark']
+      if (ids.join(',') === want.join(',')) ok('左栏 8 个 tab 顺序（比价并入决策）', ids.join(' '))
       else fail('左栏 tab 顺序', ids.join(','))
+      if (!ids.includes('pricing')) ok('左栏不再有独立「比价」页签')
+      else fail('比价页签仍在', ids.join(','))
     } catch (err) {
       fail('左栏 tab 顺序', String(err && err.message ? err.message : err))
     }
@@ -1005,17 +1007,24 @@ try {
       }
     }
 
-    // ── 忽略模型：按钮可用 + 弹窗按厂牌分组（曾经是灰按钮，用户报「打不开」）──
+    // ── 忽略模型：入口随比价页挪到决策页（曾经是灰按钮，用户报「打不开」）──
     try {
-      const prices = textOf(internals.PricesView({
-        api: { health: fixtureHealth, state: fixtureState, busy: false, reload() {}, restart() {} },
+      const ignoreFixture = {
+        ...fixtureState,
+        state: {
+          ...fixtureState.state,
+          decisions: [{ modelKey: 'm1', chosenOfferId: 'o1', chosenProviderName: '秋', candidates: [{ offerId: 'o1', providerId: 'p1', providerName: '秋', group: 'default', price: 1, effective: 1, routable: true, status: 'healthy' }] }],
+        },
+      }
+      const dec = textOf(internals.DecisionView({
+        api: { health: fixtureHealth, state: ignoreFixture, busy: false, reload() {}, restart() {} },
         health: fixtureHealth,
-        state: fixtureState,
+        state: ignoreFixture,
       }))
-      if (prices.includes('忽略模型') && !prices.includes('忽略模型弹窗未移植')) ok('比价页有「忽略模型」入口且未标注未移植')
-      else fail('比价页「忽略模型」入口', prices.slice(0, 140))
+      if (dec.includes('忽略模型') && !dec.includes('忽略模型弹窗未移植')) ok('决策页有「忽略模型」入口（原比价页功能）')
+      else fail('决策页「忽略模型」入口', dec.slice(0, 200))
     } catch (err) {
-      fail('比价页「忽略模型」入口', String(err && err.message ? err.message : err))
+      fail('决策页「忽略模型」入口', String(err && err.message ? err.message : err))
     }
     try {
       const modal = internals.IgnoredModelsModal({ state: fixtureState, api: { reload() {} }, onClose() {} })
@@ -1073,102 +1082,74 @@ try {
       fail('接入页网关状态行 / Key 管理', String(err && err.message ? err.message : err))
     }
 
-    // ── 比价页：一行一模型 + 基准价口径角标 + 官方折扣 + 改价回滚（2026-12-05 改版）──
+    // ── 比价页已并入决策页：跨站对比（最便宜 / 价差 / 站点 chip / 口径角标）+ 行内改价 ──
     try {
       const src = await readFile(join(root, 'lib', 'client.js'), 'utf8')
-      const priceFixture = {
+      if (!src.includes("id: 'pricing'") && !src.includes('function PricesView')) {
+        ok('独立比价页已删除（无 pricing 页签、无 PricesView）')
+      } else fail('独立比价页已删除', '仍有 pricing 残留')
+
+      const candidates = [
+        { offerId: 'o1', providerId: 'p1', providerName: '秋', group: 'default', price: 1, effective: 1, routable: true, status: 'healthy', statusReason: '探针 30 次全过', baseBasis: { kind: 'peak', official: { in: 2, out: 8 } } },
+        { offerId: 'o2', providerId: 'p2', providerName: '北辰', group: 'vip', price: 2, effective: 2, routable: true, status: 'healthy', statusReason: '探针 30 次全过', baseBasis: { kind: 'offpeak', official: { in: 2, out: 8 } } },
+        { offerId: 'o3', providerId: 'p3', providerName: '绿萝', group: 'default', price: null, effective: null, routable: false, status: 'unknown', statusReason: '没有可信样本' },
+      ]
+      const decFixture = {
         ...fixtureState,
         state: {
           ...fixtureState.state,
-          benchmarks: { 'deepseek-v4.1-flash': { display: 'DSF', in: 1, out: 1, offPeakIn: 0.5, offPeakOut: 0.5, currency: 'RUSD' } },
-          ranked: fixtureState.state.ranked.map((g) => (g.modelKey !== 'deepseek-v4.1-flash' ? g : {
-            ...g,
-            official: { in: 1, out: 1, currency: 'RUSD', blendedCnyPerMtok: 1 },
-            rows: g.rows.map((r) => (r.offerId !== 'o1' ? r : { ...r, inCnyPerMtok: 0.07, outCnyPerMtok: 0.07, baseBasis: { kind: 'peak', official: { in: 1, out: 1 } } })),
-          })),
+          offers: [
+            { id: 'o1', providerId: 'p1', modelKey: 'm1', group: 'default', inPrice: 2, outPrice: 8, currency: 'USD' },
+            { id: 'o2', providerId: 'p2', modelKey: 'm1', group: 'vip', inPrice: 4, outPrice: 16, currency: 'USD' },
+          ],
+          decisions: [{ modelKey: 'm1', chosenOfferId: 'o1', chosenProviderId: 'p1', chosenProviderName: '秋', chosenGroup: 'default', candidates: candidates }],
         },
       }
-      const prices = textOf(internals.PricesView({
-        api: { health: fixtureHealth, state: priceFixture, reload() {} },
+      const decText = textOf(internals.DecisionView({
+        api: { health: fixtureHealth, state: decFixture, reload() {} },
         health: fixtureHealth,
-        state: priceFixture,
-      }))
-      const flatP = prices.replace(/\s+/g, ' ')
-      if (flatP.includes('deepseek-v4.1-flash') && flatP.includes('价差 63%') && flatP.includes('秋')) ok('比价页默认一行一模型（模型 + 最便宜站 + 价差）')
-      else fail('比价页一行一模型', flatP.slice(0, 200))
-      if (flatP.includes('7.0%')) ok('比价页有官方折扣（本站标价 ÷ 原厂同口径输入价 = 7.0%）')
-      else fail('比价页官方折扣', flatP.slice(0, 240))
-      if (flatP.includes('峰') && src.includes("className: 'base-chip '")) ok('比价页有基准价口径角标（峰 / 谷 / 自定）')
-      else fail('基准价口径角标', flatP.slice(0, 200))
-      if (src.includes("className: 'simple-row' + (collapsed ? '' : ' open')") && src.includes('pricingOfferRow')) ok('比价页收起态只有一行，展开才铺各站报价')
-      else fail('比价页收起/展开', 'missing pricingModelHead/pricingOfferRow')
-      if (src.includes('ctx.bump') && /r' \+ rev/.test(src)) ok('比价页改价失败会回滚输入框（rev 重挂）')
-      else fail('比价页失败回滚', 'missing rev/bump')
-    } catch (err) {
-      fail('比价页改版断言', String(err && err.message ? err.message : err))
-    }
+        state: decFixture,
+      })).replace(/\s+/g, ' ')
+      if (decText.includes('最低') && decText.includes('价差 100%') && decText.includes('秋')) {
+        ok('决策页体现跨站对比：最低价 + 价差（1 vs 2 → 100%）')
+      } else fail('决策页跨站对比', decText.slice(0, 260))
+      if (decText.includes('峰') || decText.includes('谷')) ok('决策页有基准价口径角标（服务端 baseBasis：峰 / 谷）')
+      else fail('决策页基准角标', decText.slice(0, 240))
+      if (decText.includes('忽略模型')) ok('决策页有「忽略模型」入口（原比价页入口已迁入）')
+      else fail('决策页忽略模型入口', decText.slice(0, 200))
 
-    // ── 比价页展开态：每个站一行，改价输入 + 官方折扣列都在 ──
-    try {
-      const group = {
-        modelKey: 'm1',
-        spreadPct: 50,
-        providerCount: 2,
-        official: { in: 1, out: 1, currency: 'RUSD', blendedCnyPerMtok: 1 },
-        rows: [
-          { offerId: 'o1', providerId: 'p1', group: 'default', isCheapest: true, inPrice: 0.5, outPrice: 0.5, inCnyPerMtok: 0.07, blendedCnyPerMtok: 0.07, pricingMode: 'manual', currency: 'USD', deltaPct: 0, cacheHitRate: 0.9, ttftMs: 800 },
-          { offerId: 'o2', providerId: 'p2', group: 'vip', inPrice: 1, outPrice: 1, inCnyPerMtok: 0.14, blendedCnyPerMtok: 0.14, pricingMode: 'ratio', ratio: 0.5, currency: 'CNY', deltaPct: 100 },
-        ],
-      }
-      const ctx = {
-        settings: { fx: { usdCny: 7.1 } }, scores: {}, nameMap: { p1: '秋', p2: '北辰' }, freeMap: {},
-        collapse: { 'pricing:m1': true }, toggle() {}, benchmarks: {}, busy: '', setBusy() {}, setMsg() {},
-        reload() {}, dupFor: null, setDupFor() {}, rev: 0, bump() {},
-      }
-      const panel = internals.pricingGroupPanel(group, ctx)
-      const text = textOf(panel).replace(/\s+/g, ' ')
-      if (text.includes('官方折扣') && text.includes('输入价') && text.includes('输出价') && text.includes('7.0%') && text.includes('14%')) {
-        ok('比价展开态：一行一站 + 改价输入 + 官方折扣（7.0% / 14.0%）')
-      } else fail('比价展开态', text.slice(0, 240))
-      const inputs = []
-      const walkIn = (n) => {
-        if (!n || typeof n !== 'object') return
-        if (Array.isArray(n)) { n.forEach(walkIn); return }
-        if (typeof n.type === 'function') { walkIn(n.type(n.props)); return }
-        if (n.type === 'input') inputs.push(n.props)
-        if (n.props && n.props.children !== undefined) walkIn(n.props.children)
-      }
-      walkIn(panel)
-      const blurSaved = inputs.filter((p) => typeof p.onBlur === 'function').length
-      if (inputs.length >= 6 && blurSaved >= 4) ok('比价展开态：改价输入失焦即存（onBlur）', `${blurSaved}/${inputs.length} 个输入框挂 onBlur`)
-      else fail('比价改价输入', `inputs=${inputs.length} onBlur=${blurSaved}`)
-    } catch (err) {
-      fail('比价展开态', String(err && err.message ? err.message : err))
-    }
+      const spread = internals.decisionSpread(candidates)
+      const cheapest = internals.decisionCheapest(candidates)
+      if (spread === 100 && cheapest && cheapest.offerId === 'o1') {
+        ok('决策对比纯函数：最便宜 = o1（1.0）、价差 = 100%（2.0 / 1.0 - 1）')
+      } else fail('决策对比纯函数', JSON.stringify({ spread, cheapest: cheapest && cheapest.offerId }))
+      if (internals.decisionSpread([candidates[0]]) === null) ok('只有一条有价候选时不显示价差（唯一供给）')
+      else fail('单条价差', 'should be null')
+      if (internals.decisionCheapest([candidates[2]]) === null) ok('全是无价候选时没有「最便宜」')
+      else fail('无价候选', 'should be null')
 
-    // ── 基准价口径兜底：服务端没给 baseBasis 时，用基准价表峰/谷价比对（±3%）──
-    try {
-      const basisCase = (bench, inPrice, outPrice) => {
-        const fx = {
-          ...fixtureState,
-          state: {
-            ...fixtureState.state,
-            benchmarks: { m1: bench },
-            ranked: [{ modelKey: 'm1', spreadPct: 0, providerCount: 1, rows: [{ offerId: 'o1', providerId: 'p1', isCheapest: true, group: 'default', inPrice: inPrice, outPrice: outPrice, inCnyPerMtok: 1, blendedCnyPerMtok: 1 }] }],
-          },
-        }
-        return textOf(internals.PricesView({ api: { health: fixtureHealth, state: fx, reload() {} }, health: fixtureHealth, state: fx })).replace(/\s+/g, ' ')
-      }
-      const peak = basisCase({ in: 2, out: 10, offPeakIn: 1, offPeakOut: 5 }, 2, 10)
-      const offpeak = basisCase({ in: 2, out: 10, offPeakIn: 1, offPeakOut: 5 }, 1, 5)
-      const custom = basisCase({ in: 2, out: 10, offPeakIn: 1, offPeakOut: 5 }, 3, 7)
-      const unknown = basisCase({ in: 2, out: 10 }, 3, 7)
-      if (peak.includes('峰') && offpeak.includes('谷') && custom.includes('自定')) ok('基准价口径角标：峰 / 谷 / 自定 三种都能判出来')
-      else fail('基准价口径三分支', JSON.stringify({ peak: peak.slice(0, 80), offpeak: offpeak.slice(0, 80), custom: custom.slice(0, 80) }))
-      if (!unknown.includes('峰') && !unknown.includes('谷') && !unknown.includes('自定')) ok('官方只有峰价、没有谷价时不硬标「自定」（避免误判）')
-      else fail('无谷价时不误标', unknown.slice(0, 120))
+      const panel = internals.decisionPanel(
+        decFixture.state.decisions[0],
+        {
+          settings: decFixture.state.settings, collapse: { 'decision:m1': 'open' }, toggle() {}, freeMap: {}, busy: '',
+          move() {}, reset() {}, offersById: { o1: decFixture.state.offers[0], o2: decFixture.state.offers[1] },
+          priceEdit: '', setPriceEdit() {}, savePrice() {}, setPendingPrice() {}, getPendingPrice() { return {} }, resetPendingPrice() {},
+        },
+      )
+      const panelText = textOf(panel).replace(/\s+/g, ' ')
+      if (panelText.includes('最便宜') && panelText.includes('北辰') && panelText.includes('秋') && panelText.includes('改价')) {
+        ok('决策展开态：逐条列出各站报价 + 标「最便宜」+ 每条可改价')
+      } else fail('决策展开态', panelText.slice(0, 300))
+      const priceEditorText = textOf(internals.decisionPriceEditor(candidates[0], {
+        offersById: { o1: decFixture.state.offers[0] }, busy: '', setPendingPrice() {}, getPendingPrice() { return {} },
+        savePrice() {}, setPriceEdit() {},
+      })).replace(/\s+/g, ' ')
+      if (priceEditorText.includes('保存') && priceEditorText.includes('取消')) ok('行内改价编辑器有保存/取消')
+      else fail('改价编辑器', priceEditorText.slice(0, 120))
+      if (src.includes("writeOp('PATCH', '/api/offers/'")) ok('改价仍走写通道 PATCH /api/offers/:id（能力没丢）')
+      else fail('改价写通道', 'missing PATCH offers')
     } catch (err) {
-      fail('基准价口径兜底', String(err && err.message ? err.message : err))
+      fail('比价并入决策页', String(err && err.message ? err.message : err))
     }
 
     // ── 免费页：池子状态 + 一行一个模型 + 不可用原因（2026-12-05 改版）──
@@ -1975,9 +1956,9 @@ try {
 // ── 第一批解锁的写通道钉死（2026-11-02 独立化）──────────────────
 try {
   const src = await readFile(join(root, 'lib', 'client.js'), 'utf8')
-  const hasPricingWrite = src.includes("writeOp('PATCH', '/api/offers/'") && src.includes('function pricingSaveOffer')
-  if (hasPricingWrite) ok('比价页改价已接入写通道（PATCH /api/offers/:id）')
-  else fail('比价页改价已接入写通道', '缺 pricingSaveOffer 或 offers PATCH')
+  const hasPricingWrite = src.includes("writeOp('PATCH', '/api/offers/'") && src.includes('function decisionPriceEditor')
+  if (hasPricingWrite) ok('改价能力保留在决策页行内（PATCH /api/offers/:id）')
+  else fail('改价能力', '缺 decisionPriceEditor 或 offers PATCH')
 
   const hasDecisionOrder = src.includes("writeOp('PUT', '/api/decisions/'") && src.includes('function saveOrder')
   if (hasDecisionOrder) ok('决策页手动排序已接入写通道（PUT order）')
@@ -2002,12 +1983,11 @@ try {
     ['group-ratio', "writeOp('POST', '/api/providers/' + encodeURIComponent(providerId) + '/group-ratio'"],
     ['restore-ratio', "'/restore-ratio'"],
     ['detect-groups', "'/detect-groups'"],
-    ['duplicate', "'/duplicate'"],
     ['free-quota', "'/free-quota'"],
     ['reorder', "writeOp('POST', '/api/providers/reorder'"],
   ]
   const missing = batch3.filter((pair) => !src.includes(pair[1]))
-  if (!missing.length) ok('站点落价工具集已接通（应用分组/改倍率/恢复/识别/复制/配额/排序）')
+  if (!missing.length) ok('站点落价工具集已接通（应用分组/改倍率/恢复/识别/配额/排序）')
   else fail('站点落价工具集已接通', '缺：' + missing.map((m) => m[0]).join(' / '))
   const hasPickPane = src.includes('function MonitorGroupPickPane') && src.includes("fetchJson('providers/'")
   if (hasPickPane) ok('应用分组窗格（GET groups 读代理 + POST apply-group）')

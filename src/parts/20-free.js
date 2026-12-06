@@ -293,9 +293,9 @@
           h('h3', null, '免费池现在是空的'),
           h('p', null, '只收「实际价为 0」的供给——分组名叫「免费」但价格没填的不算，空不等于 0。'),
           h('p', { className: 'hint', style: { margin: '0 0 16px' } },
-            '去「比价」页把它的输入/输出价填 0；或者先「导入倍率」，算下来是 0 的会自动进来。'),
+            '去「站点」页把它的输入/输出价填 0；或者先「导入倍率」，算下来是 0 的会自动进来。'),
           h('div', { style: { display: 'flex', gap: '8px', justifyContent: 'center' } },
-            h('button', { type: 'button', className: 'primary', onClick: function () { if (props.onGoTab) props.onGoTab('pricing') } }, '去比价页标免费'),
+            h('button', { type: 'button', className: 'primary', onClick: function () { if (props.onGoTab) props.onGoTab('monitor') } }, '去站点页填价'),
             h('button', { type: 'button', className: 'ghost', onClick: function () { if (props.onGoTab) props.onGoTab('monitor') } }, '去站点导入倍率')),
         )
       }

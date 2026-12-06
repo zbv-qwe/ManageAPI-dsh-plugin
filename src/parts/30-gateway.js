@@ -240,7 +240,7 @@
           'div',
           { className: 'empty' },
           '没有可选的模型',
-          h('span', { className: 'hint' }, '所有模型都在忽略名单里。到「比价」页 →「忽略模型」取消几个再回来。'),
+          h('span', { className: 'hint' }, '所有模型都在忽略名单里。到「智能决策」页 →「忽略模型」取消几个再回来。'),
         )
       } else {
         var rows = []

@@ -48,7 +48,80 @@ function decisionPriceText(cny, settings) {
   return fmtMoney(cny)
 }
 
+/**
+ * 跨站对比（原比价页的核心信息并进这一页）：
+ * 同一模型的所有候选里，谁最便宜、价差多大。口径跟决策页一致——只看有价格的候选，
+ * 忽略名单里的模型根本不在 decisions 里（服务端已排除），所以这里不需要再过一遍。
+ */
+function decisionCheapest(candidates) {
+  var best = null
+  ;(candidates || []).forEach(function (c) {
+    if (!c || c.price === null || c.price === undefined || !isFinite(Number(c.price))) return
+    if (best === null || Number(c.price) < Number(best.price)) best = c
+  })
+  return best
+}
+
+/** 同模型最贵 ÷ 最便宜 - 1，百分比取整；不足两条有价候选时返回 null。 */
+function decisionSpread(candidates) {
+  var prices = (candidates || [])
+    .filter(function (c) { return c && c.price !== null && c.price !== undefined && isFinite(Number(c.price)) })
+    .map(function (c) { return Number(c.price) })
+  if (prices.length < 2) return null
+  var min = Math.min.apply(null, prices)
+  var max = Math.max.apply(null, prices)
+  if (!(min > 0)) return null
+  var pct = Math.round(((max - min) / min) * 100)
+  return pct > 0 ? pct : null
+}
+
+/** 基准价口径角标（服务端 baseBasis：峰 / 谷 / 自定）。自定用中性灰，不抢眼。 */
+function decisionBasisChip(candidate) {
+  var basis = candidate && candidate.baseBasis
+  if (!basis || !basis.kind || basis.kind === 'none') return null
+  var label = basis.kind === 'peak' ? '峰' : basis.kind === 'offpeak' ? '谷' : basis.kind === 'custom' ? '自定' : ''
+  if (!label) return null
+  var official = basis.official || {}
+  var title = basis.kind === 'custom'
+    ? '基准价口径：与官方峰价（' + (official.in === undefined ? '—' : official.in) + '/' + (official.out === undefined ? '—' : official.out) + '）和谷价都不一致，是按自己的基准标的。倍率不可横向比较。'
+    : '基准价口径：' + (basis.kind === 'peak' ? '与官方峰价' : '与官方谷价') + '一致（±3%）。同样实际单价，拿峰价当基准的站倍率天然只有拿谷价的一半。'
+  return h('sup', { className: 'base-chip ' + basis.kind, title: title }, label)
+}
+
+/** 行内改价：两个数字框 + 保存/取消，保存走 PATCH /api/offers/:id（与网页版同一契约）。 */
+function decisionPriceEditor(candidate, ctx) {
+  var offer = (ctx.offersById && ctx.offersById[candidate.offerId]) || {}
+  function num(text) {
+    var raw = String(text === null || text === undefined ? '' : text).trim()
+    if (raw === '') return null
+    var n = Number(raw)
+    return isFinite(n) ? n : null
+  }
+  var busy = ctx.busy !== ''
+  return h(
+    'span',
+    { className: 'dec-price-edit', onClick: function (event) { event.stopPropagation() } },
+    h('input', {
+      type: 'number', step: '0.001', placeholder: '输入', disabled: busy,
+      defaultValue: offer.inPrice === null || offer.inPrice === undefined ? '' : String(offer.inPrice),
+      title: '输入单价（' + (offer.currency || 'USD') + '/百万 token）',
+      onKeyDown: function (event) { if (event.key === 'Enter') event.target.blur() },
+      onBlur: function (event) { ctx.setPendingPrice({ inPrice: num(event.target.value) }) },
+    }),
+    h('input', {
+      type: 'number', step: '0.001', placeholder: '输出', disabled: busy,
+      defaultValue: offer.outPrice === null || offer.outPrice === undefined ? '' : String(offer.outPrice),
+      title: '输出单价（' + (offer.currency || 'USD') + '/百万 token）',
+      onKeyDown: function (event) { if (event.key === 'Enter') event.target.blur() },
+      onBlur: function (event) { ctx.setPendingPrice({ outPrice: num(event.target.value) }) },
+    }),
+    h('button', { type: 'button', className: 'primary tiny', disabled: busy, onClick: function () { ctx.savePrice(candidate, ctx.getPendingPrice()) } }, '保存'),
+    h('button', { type: 'button', className: 'ghost tiny', disabled: busy, onClick: function () { ctx.setPriceEdit('') } }, '取消'),
+  )
+}
+
 function decisionRow(candidate, index, decision, ctx) {
+  var cheapest = decisionCheapest(decision.candidates)
   var badge = decisionStatus(candidate)
   var isChosen = candidate.offerId === decision.chosenOfferId
   var busy = ctx.busy !== '' && ctx.busy !== decision.modelKey
@@ -115,7 +188,34 @@ function decisionRow(candidate, index, decision, ctx) {
           )
         : h('span', { style: { color: 'var(--faint)' } }, '默认'),
     ),
-    h('td', { className: 'num' }, candidate.price === null || candidate.price === undefined ? '—' : decisionPriceText(candidate.price, ctx.settings)),
+    h(
+      'td',
+      { className: 'num' },
+      ctx.priceEdit === candidate.offerId
+        ? decisionPriceEditor(candidate, ctx)
+        : [
+            h('span', { key: 'p' }, candidate.price === null || candidate.price === undefined ? '—' : decisionPriceText(candidate.price, ctx.settings)),
+            decisionBasisChip(candidate),
+            cheapest && cheapest.offerId === candidate.offerId
+              ? h('span', { key: 'c', className: 'badge', title: '同一模型里标价最低的一条' }, '最便宜')
+              : null,
+            h(
+              'button',
+              {
+                key: 'e',
+                type: 'button',
+                className: 'ghost tiny dec-price-btn',
+                title: '改这一条的输入/输出单价（站点币种），保存即写 PATCH /api/offers/:id',
+                onClick: function (event) {
+                  event.stopPropagation()
+                  if (ctx.resetPendingPrice) ctx.resetPendingPrice()
+                  if (ctx.setPriceEdit) ctx.setPriceEdit(candidate.offerId)
+                },
+              },
+              '改价',
+            ),
+          ],
+    ),
     h(
       'td',
       { className: 'num' },
@@ -149,6 +249,8 @@ function decisionSummaryRow(decision, ctx, isCollapsed) {
     if (candidates[i].offerId === decision.chosenOfferId) { chosen = candidates[i]; break }
   }
   var badge = chosen ? decisionStatus(chosen) : { cls: '', label: '无可用' }
+  var cheapest = decisionCheapest(candidates)
+  var spread = decisionSpread(candidates)
   // 没有选中项时，原因取自第一个候选：说清「为什么一个都用不上」，
   // 而不是笼统写「准入通过」（那会把不可用的行读成可用）。
   var reasonCandidate = chosen || (candidates.length ? candidates[0] : null)
@@ -177,7 +279,14 @@ function decisionSummaryRow(decision, ctx, isCollapsed) {
         chosen && chosen.group ? h('span', { className: 'badge ' + chipClass }, chosen.group) : null,
       ),
     ),
-    h('span', { className: 'simple-metric' }, h('i', null, '价格'), h('b', { className: 'num' }, chosen && chosen.price !== null && chosen.price !== undefined ? decisionPriceText(chosen.price, ctx.settings) : '—')),
+    h('span', { className: 'simple-metric' }, h('i', null, '价格'), h('b', { className: 'num' }, chosen && chosen.price !== null && chosen.price !== undefined ? decisionPriceText(chosen.price, ctx.settings) : '—', decisionBasisChip(chosen))),
+    h(
+      'span',
+      { className: 'simple-metric', title: cheapest ? '本模型最低标价：' + (cheapest.providerName || '—') + (cheapest.group ? ' · ' + cheapest.group : '') : '没有报价' },
+      h('i', null, '最低'),
+      h('b', { className: 'num' }, cheapest ? decisionPriceText(cheapest.price, ctx.settings) : '—'),
+    ),
+    spread === null ? null : h('span', { className: 'badge warn', title: '同一模型最贵与最便宜的标价差' }, '价差 ' + spread + '%'),
     h('span', { className: 'simple-metric' }, h('i', null, '有效成本'), h('b', { className: 'num' }, chosen && chosen.effective !== null && chosen.effective !== undefined ? decisionPriceText(chosen.effective, ctx.settings) : '—')),
     h(
       'span',
@@ -338,6 +447,14 @@ function DecisionView(props) {
   var pendingPair = React.useState(null)
   var pending = pendingPair[0]
   var setPending = pendingPair[1]
+  // 「忽略模型」从原比价页挪到这里：决策页只列未忽略的模型，入口必须跟它在一起
+  var ignoredOpenPair = React.useState(false)
+  var ignoredOpen = ignoredOpenPair[0]
+  var setIgnoredOpen = ignoredOpenPair[1]
+  // 行内改价：比价页删掉后，per-offer 的输入/输出价编辑搬到这里
+  var priceEditPair = React.useState('')
+  var priceEdit = priceEditPair[0]
+  var setPriceEdit = priceEditPair[1]
 
   var mountedRef = React.useRef(true)
   var lastFetchRef = React.useRef(0)
@@ -460,11 +577,55 @@ function DecisionView(props) {
     saveOrder(decision, ids)
   }
 
+  var offersById = React.useMemo(
+    function () {
+      var map = {}
+      offers.forEach(function (offer) { if (offer && offer.id) map[offer.id] = offer })
+      return map
+    },
+    [offers],
+  )
+
+  var pendingPriceRef = React.useRef({})
+  function savePrice(candidate, patch) {
+    if (busy) return
+    var body = {}
+    if (Object.prototype.hasOwnProperty.call(patch || {}, 'inPrice')) body.inPrice = patch.inPrice
+    if (Object.prototype.hasOwnProperty.call(patch || {}, 'outPrice')) body.outPrice = patch.outPrice
+    if (!Object.keys(body).length) {
+      setMsg({ kind: 'err', text: '没有要保存的价格（先改一下输入/输出再点保存）' })
+      return
+    }
+    setBusy(candidate.offerId)
+    setMsg(null)
+    writeOp('PATCH', '/api/offers/' + encodeURIComponent(candidate.offerId), body).then(function (res) {
+      setBusy('')
+      if (res && res.ok) {
+        setPriceEdit('')
+        pendingPriceRef.current = {}
+        setMsg({ kind: 'ok', text: '「' + (candidate.providerName || '这一条') + '」的价格已保存' })
+        loadDecisions(true)
+        if (api.reload) api.reload()
+      } else {
+        var err = res && res.error
+        var text = err && typeof err === 'object' && err.message ? err.message : String(err || '未知错误')
+        setMsg({ kind: 'err', text: '改价失败：' + text })
+      }
+    })
+  }
+
   var ctx = React.useMemo(
     function () {
-      return { settings: settings, collapse: collapse, toggle: toggle, freeMap: freeMap, busy: busy, move: moveCandidate, reset: saveOrder }
+      return {
+        settings: settings, collapse: collapse, toggle: toggle, freeMap: freeMap, busy: busy,
+        move: moveCandidate, reset: saveOrder,
+        offersById: offersById, priceEdit: priceEdit, setPriceEdit: setPriceEdit, savePrice: savePrice,
+        setPendingPrice: function (patch) { pendingPriceRef.current = Object.assign({}, pendingPriceRef.current || {}, patch || {}) },
+        getPendingPrice: function () { return pendingPriceRef.current || {} },
+        resetPendingPrice: function () { pendingPriceRef.current = {} },
+      }
     },
-    [settings, collapse, toggle, freeMap, busy],
+    [settings, collapse, toggle, freeMap, busy, offersById, priceEdit],
   )
 
   var panels = React.useMemo(
@@ -562,7 +723,7 @@ function DecisionView(props) {
               'div',
               { className: 'empty' },
               h('h3', null, '还没有可决策的模型'),
-              h('p', null, '先在比价页给模型填上价格。'),
+              h('p', null, '先在「站点」页给模型填上价格。'),
             ),
     )
   }
@@ -599,6 +760,19 @@ function DecisionView(props) {
         Icon('refresh', { size: 14 }),
         loading ? '读取中…' : '刷新决策',
       ),
+      h(
+        'button',
+        {
+          type: 'button',
+          className: 'with-icon',
+          title: '只影响本面板显示：勾掉的模型不进这个决策列表（网关仍按它自己的忽略名单路由）',
+          onClick: function () {
+            setIgnoredOpen(true)
+          },
+        },
+        Icon('eye-off', { size: 14 }),
+        '忽略模型' + (panelIgnoreList(settings).length ? ' ' + panelIgnoreList(settings).length : ''),
+      ),
     ),
     loadError
       ? h(
@@ -628,7 +802,17 @@ function DecisionView(props) {
           h('div', { className: 'grow' }, h('div', { className: 'name' }, '保存失败'), h('div', { className: 'desc' }, saveError)),
         )
       : null,
-    h('p', { className: 'hint' }, '默认按「有效成本 = 价格 ÷ 质量」排序，用 ↑↓ 手动调整「可用」那几条的先后——不可信的站不会因为你拖它而排到前面。'),
+    ignoredOpen
+      ? h(IgnoredModelsModal, {
+          state: props.state || api.state || { state: state },
+          api: api,
+          onClose: function () {
+            setIgnoredOpen(false)
+            loadDecisions(true)
+          },
+        })
+      : null,
+    h('p', { className: 'hint' }, '跨站对比并进了这一页：每个模型一行显示当前选中的站、价格与有效成本，展开能看到各站的报价、最便宜的一条和价差。'),
     h(
       'p',
       { className: 'hint' },

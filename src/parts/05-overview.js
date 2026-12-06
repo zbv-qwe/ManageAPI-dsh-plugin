@@ -280,7 +280,7 @@ function OverviewView(props) {
       h(OverviewHeadline, { headline: state.headline }),
       h(Empty, {
         title: '从添加一个中转站开始',
-        desc: '填上地址和一个 Key，同步模型列表，就能看到跨站比价。',
+        desc: '填上地址和一个 Key，同步模型列表，就能看到跨站价格对比。',
         action: h(
           'button',
           {

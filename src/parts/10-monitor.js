@@ -224,7 +224,7 @@ function monitorBuildAlerts(state, views) {
     if (p.paused) {
       items.push({
         key: 'pause:' + p.id, level: 'yellow', title: name + ' 已暂停',
-        detail: '暂停后不接新请求、不跑探针，也不进比价和决策。',
+        detail: '暂停后不接新请求、不跑探针，也不进决策。',
         meta: name + ' · 手动暂停', at: monitorTs(p.updatedAt),
       })
     }
@@ -1272,7 +1272,7 @@ function monitorSiteCard(view, ctx) {
         h('span', { className: 'prov-more', title: '展开：密钥、分组倍率、落价工具、登录、排序、删除' }, '⋯'),
         iconBtn('order-up', 'prov-order-up', '上移站点（保存在整站顺序里）', '↑', function () { ctx.moveProvider(id, -1) }),
         iconBtn('order-down', 'prov-order-down', '下移站点', '↓', function () { ctx.moveProvider(id, 1) }),
-        iconBtn('pause', 'prov-pause', p.paused ? '恢复：重新接请求、跑探针、进比价' : '暂停：不接新请求、不探针、不进比价', monitorPauseIcon(13), function () {
+        iconBtn('pause', 'prov-pause', p.paused ? '恢复：重新接请求、跑探针、进决策' : '暂停：不接新请求、不探针、不进决策', monitorPauseIcon(13), function () {
           ctx.run((p.paused ? 'resume:' : 'pause:') + id, p.paused ? '已恢复' : '已暂停', function () {
             return writeOp('PATCH', '/api/providers/' + encodeURIComponent(id), { paused: !p.paused })
           })
@@ -1741,7 +1741,7 @@ function MonitorView(props) {
     ? h('div', { className: 'sites-section' }, h('div', { className: 'monitor-sites' }, sitesHead, siteCards))
     : h('div', { className: 'sites-section' }, h(Empty, {
         title: '还没有站点',
-        desc: '先添加一个中转站，填上它的地址和一个 Key，就能拉取模型列表开始比价。',
+        desc: '先添加一个中转站，填上它的地址和一个 Key，就能拉取模型列表开始对比价格。',
         action: addSiteBtn,
       }))
 
