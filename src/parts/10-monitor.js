@@ -172,6 +172,21 @@ function monitorLongTerm(p) {
   return { label: '需手动', cls: 'danger', reason: reason }
 }
 
+/**
+ * 探测依据的一行话：只描述「测到了什么」，没测就说「账号未验证」，不猜。
+ */
+function monitorLongTermEvidence(probe) {
+  if (!probe || !probe.evidence) return ''
+  var ev = probe.evidence
+  var browser = ev.browser === 'found' ? 'Chrome 有登录态' : ev.browser === 'not-found' ? 'Chrome 无登录态' : ''
+  var refresh = ev.refresh === 'ok' ? 'refresh 正常' : ev.refresh === 'fail' ? 'refresh 失败' : ''
+  var login = ev.login === 'ok' ? '账号登录成功'
+    : ev.login === 'captcha' ? '账号登录被验证码拦'
+      : ev.login === 'untested' ? '账号未验证'
+        : ev.login === 'fail' ? '账号登录失败' : ''
+  return [browser, refresh, login].filter(Boolean).join(' · ')
+}
+
 /** 顶部总览：几个站能自动续、几个仅手动、几个已过期。 */
 function monitorTokenSummary(providers, now) {
   var out = { total: 0, auto: 0, conditional: 0, manual: 0, expired: 0 }
@@ -208,6 +223,22 @@ function MonitorTokenCard(props) {
   var syncPair = React.useState(false)
   var syncBusy = syncPair[0]
   var setSyncBusy = syncPair[1]
+  var probePair = React.useState(false)
+  var probeBusy = probePair[0]
+  var setProbeBusy = probePair[1]
+
+  function probeNow() {
+    if (probeBusy) return
+    setProbeBusy(true)
+    writeOp('POST', '/api/providers/' + encodeURIComponent(p.id) + '/probe-longterm', { full: true }).then(function (res) {
+      setProbeBusy(false)
+      var probe = (res && res.summary && res.summary.probe) || (res && res.probe) || {}
+      var label = probe.tier === 'auto' ? '长期自动' : probe.tier === 'conditional' ? '半自动' : '需手动'
+      setResult({ ok: res && res.ok !== false, text: '检测完成：' + label + (probe.reason ? '（' + probe.reason + '）' : '') })
+      if (typeof ctx.reload === 'function') ctx.reload()
+    })
+  }
+
   var sync = p.browserSync || null
   var syncPhase = sync && sync.phase ? String(sync.phase) : ''
   var syncLabel =
@@ -292,7 +323,17 @@ function MonitorTokenCard(props) {
     ),
     h('p', { className: 'token-card-meta', title: '真正长期 = 有账号密码可自动重登，或 Chrome 登录态可静默同步' },
       '长期验证：', h('span', { className: 'badge ' + monitorLongTerm(p).cls }, monitorLongTerm(p).label),
-      monitorLongTerm(p).reason ? ' · ' + monitorLongTerm(p).reason : ''),
+      monitorLongTerm(p).reason ? ' · ' + monitorLongTerm(p).reason : '',
+      h('button', {
+        type: 'button',
+        className: 'ghost tiny',
+        disabled: probeBusy,
+        title: '真跑一次 refresh→账号登录（会发请求，可能触发验证码风控），结果如实记下',
+        onClick: probeNow,
+      }, probeBusy ? '检测中…' : '重新检测')),
+    monitorLongTermEvidence(p.longTermProbe)
+      ? h('p', { className: 'token-card-meta', style: { color: 'var(--faint)' } }, '依据：' + monitorLongTermEvidence(p.longTermProbe))
+      : null,
     monitorTokenDeadline(p)
       ? h('p', {
           className: monitorTokenDeadline(p).danger ? 'token-card-warn' : 'token-card-meta',

@@ -2540,6 +2540,15 @@ try {
   }
   if (monitorSrc.includes('个真正长期') && monitorSrc.includes('个半自动')) ok('顶部总览按三档计数')
   else fail('总览三档计数', '没找到')
+  // 长期能力探测 UI
+  if (/function monitorLongTermEvidence/.test(monitorSrc)) ok('插件有探测依据函数')
+  else fail('探测依据函数', '没找到')
+  if (monitorSrc.includes('重新检测') && monitorSrc.includes('probe-longterm')) ok('长期验证卡有「重新检测」（深探）按钮')
+  else fail('重新检测按钮', '没找到')
+  if (!/probe-busy/.test(monitorSrc) && /probeBusy\s*\?/.test(monitorSrc)) ok('检测中有禁用态（不重复点）')
+  else fail('检测中禁用态', '没找到')
+  if (/probe-longterm/.test(proxySrc)) ok('写白名单放行 probe-longterm')
+  else fail('白名单', '没放行 probe-longterm')
 }
 
 // ── 结果 ────────────────────────────────────────────────────────────
