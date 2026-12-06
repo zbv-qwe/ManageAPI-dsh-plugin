@@ -2859,9 +2859,22 @@ export function proactiveLoginCandidates(db, now = Date.now()) {
  * @param {{canAutoLogin:boolean, hasLoginCred:boolean, captchaBlocked:boolean}} autoLogin
  * @returns {{tier:'auto'|'conditional'|'manual', reason:string}}
  */
-export function longTermTier(p, autoLogin) {
+export function longTermTier(p, autoLogin, now = Date.now()) {
   const auto = autoLogin || {}
-  const browserSynced = Boolean(p && p.browserSync && p.browserSync.phase === 'synced')
+  const sync = p && p.browserSync ? p.browserSync : null
+  const renewal = ['login', 'session'].includes(p && p.adminTokenSource)
+    ? (p.kind === 'sub2api' && p.refreshTokenEnc ? 'refresh' : p.adminTokenSource === 'login' && p.loginCred ? 'login' : null)
+    : null
+
+  // 「同步过」不等于「现在还能用」：浏览器那份令牌有自己的到期时间。
+  // 过期之后 Chrome 登录态已经救不了这一站，必须按实际可用性降档，
+  // 否则会出现「绿的但实际已经 401」这种最误导人的标注。
+  const syncExpiry = sync && sync.expiresAt ? Date.parse(sync.expiresAt) : NaN
+  const tokenExpiry = p && p.adminTokenExpiresAt ? Date.parse(p.adminTokenExpiresAt) : NaN
+  const expiresAt = Number.isFinite(syncExpiry) ? syncExpiry : tokenExpiry
+  const syncFresh = Number.isFinite(expiresAt) ? expiresAt > now : p && p.tokenStatus === 'ok'
+  const browserSynced = Boolean(sync && sync.phase === 'synced' && syncFresh)
+
   if (auto.hasLoginCred === true && auto.captchaBlocked !== true) {
     return { tier: 'auto', reason: '有账号密码，可自动重登' }
   }
@@ -2871,9 +2884,13 @@ export function longTermTier(p, autoLogin) {
   if (auto.captchaBlocked === true) {
     return { tier: 'manual', reason: '验证码拦截，请在 Chrome 登录该站' }
   }
-  const renewal = ['login', 'session'].includes(p && p.adminTokenSource)
-    ? (p.kind === 'sub2api' && p.refreshTokenEnc ? 'refresh' : p.adminTokenSource === 'login' && p.loginCred ? 'login' : null)
-    : null
+  // 同步过但令牌已过期：有 refresh 还能半自动撑一阵，没有就只能重新登录
+  if (sync && sync.phase === 'synced' && !syncFresh) {
+    if (renewal === 'refresh' || auto.canAutoLogin === true) {
+      return { tier: 'conditional', reason: 'Chrome 登录态已过期，只剩 refresh_token，失效后需手动' }
+    }
+    return { tier: 'manual', reason: 'Chrome 登录态已过期，请重新登录该站' }
+  }
   if (renewal === 'refresh') {
     return { tier: 'conditional', reason: '只存了 refresh_token，失效后需手动' }
   }
@@ -2908,8 +2925,20 @@ export function publicProvider(p) {
     tokenDeadline: tokenDeadlineOf(p, tokenRenewal),
     // 自动登录的三态：能自续（账号/刷新）/ 没凭据要用户填 / 被验证码拦（只能浏览器同步）
     autoLogin,
-    // 长期验证分档：真正长期 / 半自动 / 需手动（两端 UI 直接渲染）
-    longTerm: longTermTier(p, autoLogin),
+    // 长期验证分档：探测结果优先（有证据就用证据），否则按存量字段推导
+    longTerm: (p.longTermProbe && p.longTermProbe.tier)
+      ? { tier: p.longTermProbe.tier, reason: p.longTermProbe.reason || '' }
+      : longTermTier(p, autoLogin),
+    // 最近一次自动探测的依据（只含结论与证据标签，不含令牌）
+    longTermProbe: p.longTermProbe && typeof p.longTermProbe === 'object'
+      ? {
+          phase: p.longTermProbe.phase || 'done',
+          at: p.longTermProbe.at || null,
+          tier: p.longTermProbe.tier || null,
+          reason: p.longTermProbe.reason || '',
+          evidence: p.longTermProbe.evidence || null,
+        }
+      : null,
   }
 }
 
