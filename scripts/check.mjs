@@ -1329,6 +1329,45 @@ try {
       else fail('接入页网关状态行', gw.slice(0, 180))
       if (gw.includes('sk-mapi-••••a12e') && !/sk-mapi-[0-9a-f]{8}/.test(gw)) ok('Key 列表只显示尾号，不出现完整明文')
       else fail('Key 列表只显示尾号', gw.slice(0, 220))
+      // 插件 provider 卡片：真渲染一次，确认列出全部 Key、范围概要、多选口径
+      const nativeCardState = {
+        ...gwKeyFixture.state,
+        gateway: { enabled: true, keys: [
+          { id: 'ka', label: '主号', tail: 'a12e', modelAccess: { models: ['m1', 'm2'] } },
+          { id: 'kb', label: '备用', tail: 'b9c1' },
+        ] },
+        settings: { nativeProviderKeyIds: ['kb'] },
+      }
+      const nativeCardFlat = gwText({ ...gwKeyFixture, state: nativeCardState }).replace(/\s+/g, ' ')
+      if (nativeCardFlat.includes('插件 provider') && nativeCardFlat.includes('主号') && nativeCardFlat.includes('备用')) {
+        ok('网关页有「插件 provider」卡片并列出全部 Key')
+      } else fail('插件 provider 卡片', nativeCardFlat.slice(0, 240))
+      if (nativeCardFlat.includes('限 2 个模型') && nativeCardFlat.includes('全部模型')) {
+        ok('每个 Key 带模型范围概要（限 N 个模型 / 全部模型）')
+      } else fail('Key 范围概要', nativeCardFlat.slice(0, 240))
+      if (nativeCardFlat.includes('键名') && nativeCardFlat.includes('显示名') && nativeCardFlat.includes('保存名称')) {
+        ok('卡片有可改的「键名 / 显示名」两个输入与保存按钮')
+      } else fail('键名/显示名输入', nativeCardFlat.slice(0, 300))
+      if (nativeCardFlat.includes('manage-api') && nativeCardFlat.includes('每把各写一条')) {
+        ok('卡片写明会写哪条 provider 与多选口径')
+      } else fail('写块口径文案', nativeCardFlat.slice(0, 320))
+      const autoCardFlat = gwText({ ...gwKeyFixture, state: {
+        ...nativeCardState,
+        settings: { nativeProviderKeyIds: [] },
+        nativeProviderKeyIds: [],
+      } }).replace(/\s+/g, ' ')
+      if (autoCardFlat.includes('自动挑第一把')) ok('一把没选时界面写明「自动挑第一把」')
+      else fail('空选择提示', autoCardFlat.slice(0, 240))
+      const mergedCardFlat = gwText({ ...gwKeyFixture, state: {
+        ...nativeCardState,
+        nativeProviderMode: 'merged',
+        nativeProviderMergedKeyEffectiveId: 'kb',
+        settings: { nativeProviderKeyIds: ['ka', 'kb'], nativeProviderMode: 'merged' },
+      } }).replace(/\s+/g, ' ')
+      if (mergedCardFlat.includes('合并成一条') && mergedCardFlat.includes('主 Key') && mergedCardFlat.includes('超出它权限的模型会被网关拒')) {
+        ok('合并模式真渲染：模式单选 + 主 Key 选择 + 越权提示都在')
+      } else fail('合并模式卡片', mergedCardFlat.slice(0, 300))
+
       const keyOps = ['新建 Key', '重命名', '停用', '轮换', '删除'].filter((s) => gw.includes(s))
       if (keyOps.length === 5) ok('Key 管理入口齐：新建 / 重命名 / 停用 / 轮换 / 删除')
       else fail('Key 管理入口', keyOps.join(','))
@@ -4298,6 +4337,255 @@ try {
   if (/nativeProvider\.sync\(\{ force: true \}\)/.test(routesSrc2) && /native-provider\/sync/.test(routesSrc2)) {
     ok('面板「立即同步」接到同一套同步函数（POST /native-provider/sync）')
   } else fail('立即同步接线', 'missing')
+}
+
+// ── 插件 provider 的 Key 选择：多选，每把 Key 各写一条 provider ──────────────
+{
+  const np = await import(pathToFileURL(join(root, 'lib', 'native-provider.js')).href)
+  const keys = [
+    { id: 'ka', key: 'sk-1', enabled: true, label: '主号' },
+    { id: 'kb', key: 'sk-2', enabled: true, label: '备用' },
+    { id: 'kc', key: 'sk-3', enabled: false, label: '停用的' },
+  ]
+
+  // ① 选择顺序决定后缀：第一把 manage-api、第二把 manage-api-2；重复 id 去重
+  const picked = np.pickNativeKeys(keys, ['kb', 'ka', 'kb'], ['ka'])
+  const pickedIds = picked.map((item) => item.providerId + ':' + item.key.id)
+  if (pickedIds.join(',') === 'manage-api:kb,manage-api-2:ka') ok('多选按选择顺序编号：第一把 manage-api、第二把 manage-api-2（重复 id 去重）')
+  else fail('Key 选择顺序', pickedIds.join(','))
+
+  // ④ 一把不选 → 自动挑第一把可用（停用的不选）
+  const auto = np.pickNativeKeys(keys, [], [])
+  if (auto.length === 1 && auto[0].key.id === 'ka' && auto[0].providerId === 'manage-api') ok('没选任何 Key → 自动挑第一把可用（跳过停用的）')
+  else fail('自动挑 Key', JSON.stringify(auto.map((i) => i.key.id)))
+
+  // 桩 profile：一条 magpie（必须逐字节不变）
+  function mkStore() {
+    return { inherited: { providers: { magpie: { displayName: 'Magpie', api: 'openai-completions', models: [{ id: 'et6/x' }] } } }, override: {} }
+  }
+  function mkCtx(store) {
+    return {
+      get(name) {
+        if (name !== 'configEditor') return false
+        return {
+          configuration: () => [{ entry: { id: 'llm-pi-ai' }, inherited: store.inherited, override: store.override }],
+          edit: async (entry, mutator) => {
+            const next = mutator(store.override, store.inherited)
+            store.override = { ...(next || {}) }
+          },
+        }
+      },
+    }
+  }
+
+  // ② 一次写多条：每条用自己的模型集合（桩里就是两把 Key 各自拉到的清单）
+  const s1 = mkStore()
+  const p1 = np.createNativeProvider({ ctx: mkCtx(s1) })
+  const r1 = await p1.writeProviders([
+    { providerId: 'manage-api', baseURL: 'http://127.0.0.1:4319/v1', apiKey: 'k1', models: [{ id: 'x1' }, { id: 'x2' }] },
+    { providerId: 'manage-api-2', baseURL: 'http://127.0.0.1:4319/v1', apiKey: 'k2', models: [{ id: 'y1' }] },
+  ])
+  const blockA = s1.override.providers['manage-api']
+  const blockB = s1.override.providers['manage-api-2']
+  if (r1.ok && blockA && blockB && blockA.models.length === 2 && blockB.models.length === 1 && blockB.models[0].id === 'y1') {
+    ok('多选写多块：每块带自己那把 Key 拉到的模型集合（2 条 / 1 条）')
+  } else fail('多块写入', JSON.stringify(Object.keys(s1.override.providers)))
+
+  // ⑤ 用户手改的能力字段保留
+  blockA.models[0].contextWindow = 500000
+  await p1.writeProviders([{ providerId: 'manage-api', baseURL: 'u', apiKey: 'k1', models: [{ id: 'x1', contextWindow: 1000000 }, { id: 'x2' }] }])
+  if (s1.override.providers['manage-api'].models[0].contextWindow === 500000) ok('每块各自合并：用户手改的 contextWindow 同步后仍保留')
+  else fail('多块合并覆盖', JSON.stringify(s1.override.providers['manage-api'].models[0]))
+
+  // ③ 取消选中 → 删掉它那条 provider（别人的不动）
+  await p1.writeProviders([{ providerId: 'manage-api', baseURL: 'u', apiKey: 'k1', models: [{ id: 'x1' }] }])
+  if (!s1.override.providers['manage-api-2'] && !s1.override.providers.magpie) ok('取消选中 → 删掉 manage-api-2 整块，其它 provider 一个不碰')
+  else fail('取消选中删块', JSON.stringify(Object.keys(s1.override.providers)))
+
+  // 面板卡片：真渲染一次，确认列出全部 Key、默认显示当前生效、有「自动挑第一把」提示
+  const gwState = {
+    gateway: {
+      enabled: true,
+      keys: [
+        { id: 'ka', label: '主号', tail: 'a12e', modelAccess: { models: ['m1', 'm2'] } },
+        { id: 'kb', label: '备用', tail: 'b9c1' },
+      ],
+    },
+    settings: { nativeProviderKeyIds: ['kb'] },
+  }
+  const gwSrc3 = await readFile(join(root, 'src', 'parts', '30-gateway.js'), 'utf8')
+  if (/writeOp\('PATCH', '\/api\/settings', \{ nativeProviderKeyIds: next \}\)/.test(gwSrc3)) ok('改选发 PATCH /api/settings，body 是 nativeProviderKeyIds 数组')
+  else fail('改选请求', 'missing')
+  if (/native-provider\/sync/.test(gwSrc3) && /runSync\(\)\.then/.test(gwSrc3)) ok('写设置成功后立刻触发一次 native-provider/sync')
+  else fail('改选后同步', 'missing')
+  if (/保存失败：/.test(gwSrc3) && /reload\(\)/.test(gwSrc3)) ok('保存失败显示后端原文并回滚（reload 以服务端为准）')
+  else fail('失败回滚', 'missing')
+
+  // ⑥ 插件取 Key 走设置：index.js 读 nativeProviderKeyIds / EffectiveIds 且用 pickNativeKeys
+  const indexSrc2 = await readFile(join(root, 'lib', 'index.js'), 'utf8')
+  if (/settings\.nativeProviderKeyIds/.test(indexSrc2) && /nativeProviderKeyEffectiveIds/.test(indexSrc2) && /pickNativeKeys\(/.test(indexSrc2)) {
+    ok('同步取 Key 优先用设置里的 id（其次 effective，最后第一把可用）')
+  } else fail('取 Key 设置接线', 'missing')
+  if (/listModelsWithKey\(/.test(indexSrc2) && /writeProviders\(entries/.test(indexSrc2)) ok('每把 Key 各自拉 /v1/models 后各写一条 provider')
+  else fail('每把 Key 各自拉模型', 'missing')
+}
+
+// ── 原生 provider「合并成一条」模式：并集清单 + 主 Key ──────────────────────
+{
+  const np = await import(pathToFileURL(join(root, 'lib', 'native-provider.js')).href)
+
+  // ② 并集：同 id 去重，字段更全的留下；顺序稳定
+  const union = np.mergeModelLists([
+    [{ id: 'm1', name: 'M1' }, { id: 'm2', name: 'M2', contextWindow: 1000000 }],
+    [{ id: 'm1', name: 'M1', contextWindow: 500000 }, { id: 'm3', name: 'M3' }],
+  ])
+  const unionIds = union.map((item) => item.id).join(',')
+  if (unionIds === 'm1,m2,m3' && union[0].contextWindow === 500000) ok('合并并集：按 id 去重、字段更全的胜出、顺序稳定')
+  else fail('并集合并', JSON.stringify(union))
+
+  function mkStore() {
+    return { inherited: { providers: { magpie: { displayName: 'Magpie', api: 'openai-completions', models: [{ id: 'et6/x' }] } } }, override: {} }
+  }
+  function mkCtx(store) {
+    return {
+      get(name) {
+        if (name !== 'configEditor') return false
+        return {
+          configuration: () => [{ entry: { id: 'llm-pi-ai' }, inherited: store.inherited, override: store.override }],
+          edit: async (entry, mutator) => {
+            const next = mutator(store.override, store.inherited)
+            store.override = { ...(next || {}) }
+          },
+        }
+      },
+    }
+  }
+
+  const store = mkStore()
+  const ctl = np.createNativeProvider({ ctx: mkCtx(store) })
+
+  // 先按 Key 分条写三条
+  await ctl.writeProviders([
+    { providerId: 'manage-api', baseURL: 'u', apiKey: 'k1', models: [{ id: 'a1' }] },
+    { providerId: 'manage-api-2', baseURL: 'u', apiKey: 'k2', models: [{ id: 'b1' }] },
+    { providerId: 'manage-api-3', baseURL: 'u', apiKey: 'k3', models: [{ id: 'c1' }] },
+  ])
+  const beforeSwitch = Object.keys(store.override.providers).sort().join(',')
+  if (beforeSwitch === 'manage-api,manage-api-2,manage-api-3') ok('per-key 模式：三把 Key 写三条 provider（后缀稳定）')
+  else fail('per-key 三块', beforeSwitch)
+
+  // ③ 切到 merged：只写一条 manage-api（并集），多余的 -2 / -3 被删掉
+  await ctl.writeProviders([{
+    providerId: 'manage-api',
+    baseURL: 'u',
+    apiKey: 'k1',
+    models: np.mergeModelLists([[{ id: 'a1' }, { id: 'b1' }], [{ id: 'c1' }]]),
+  }])
+  const afterMerge = Object.keys(store.override.providers).sort().join(',')
+  const mergedBlock = store.override.providers['manage-api']
+  // magpie 在继承层，不该出现在覆盖层；它本身一个字节都不能变
+  const magpieIntact = JSON.stringify(store.inherited.providers.magpie)
+  if (afterMerge === 'manage-api' && mergedBlock.models.map((m) => m.id).join(',') === 'a1,b1,c1' && magpieIntact.indexOf('"id":"et6/x"') >= 0) {
+    ok('切 merged：只留一条 manage-api，models 是三把 Key 的并集，-2 / -3 已删，继承层的 magpie 不动')
+  } else fail('merged 切换', JSON.stringify({ afterMerge, models: mergedBlock && mergedBlock.models.map((m) => m.id) }))
+
+  // ⑤ 并集里同 id 冲突时保留字段更全的；用户手改过的字段仍不被覆盖
+  mergedBlock.models[0].contextWindow = 500000
+  await ctl.writeProviders([{
+    providerId: 'manage-api',
+    baseURL: 'u',
+    apiKey: 'k1',
+    models: np.mergeModelLists([[{ id: 'a1', contextWindow: 1000000 }, { id: 'b1' }], [{ id: 'a1', contextWindow: 1000000, maxTokens: 64000 }]]),
+  }])
+  const kept = store.override.providers['manage-api'].models.find((m) => m.id === 'a1')
+  if (kept.contextWindow === 500000) ok('merged 模式下用户手改的 contextWindow 仍保留（并集不覆盖已有值）')
+  else fail('merged 覆盖用户值', JSON.stringify(kept))
+
+  // ④ 切回 per-key：按选中 Key 重建三条
+  await ctl.writeProviders([
+    { providerId: 'manage-api', baseURL: 'u', apiKey: 'k1', models: [{ id: 'a1' }] },
+    { providerId: 'manage-api-2', baseURL: 'u', apiKey: 'k2', models: [{ id: 'b1' }] },
+  ])
+  if (Object.keys(store.override.providers).filter((k) => /^manage-api(-\d+)?$/.test(k)).length === 2
+    && !store.override.providers.magpie) ok('切回 per-key：按选中 Key 重建（2 条），其它 provider 不动')
+  else fail('切回 per-key', JSON.stringify(Object.keys(store.override.providers)))
+
+  // ① 面板：模式切换先写 settings 再 sync；sync 的取值走 mergeModelLists
+  const gwSrc4 = await readFile(join(root, 'src', 'parts', '30-gateway.js'), 'utf8')
+  if (/writeOp\('PATCH', '\/api\/settings', \{ nativeProviderMode: next \}\)/.test(gwSrc4) && /runSync\(\)\.then/.test(gwSrc4)) {
+    ok('模式切换：先 PATCH settings { nativeProviderMode }，成功后再 native-provider/sync')
+  } else fail('模式切换接线', 'missing')
+  if (/nativeProviderMergedKeyId: id/.test(gwSrc4) && /主 Key/.test(gwSrc4)) ok('合并模式有主 Key 选择（PATCH nativeProviderMergedKeyId）')
+  else fail('主 Key 选择', 'missing')
+  if (/超出它权限的模型会被网关拒/.test(gwSrc4)) ok('卡片写明硬约束：只有主 Key 发请求，越权模型会被拒')
+  else fail('合并约束文案', 'missing')
+
+  const indexSrc3 = await readFile(join(root, 'lib', 'index.js'), 'utf8')
+  if (/nativeProviderMode/.test(indexSrc3) && /mergeModelLists\(listed\.map/.test(indexSrc3)) {
+    ok('同步逻辑：merged 模式用 mergeModelLists 取并集写一条 manage-api')
+  } else fail('merged 同步逻辑', 'missing')
+  if (/nativeProviderMergedKeyEffectiveId/.test(indexSrc3)) ok('主 Key 取 nativeProviderMergedKeyEffectiveId（空则回落到第一把选中）')
+  else fail('主 Key 取值', 'missing')
+}
+
+// ── 输出到 DSH 的 provider 键名/显示名可自定义（改名要迁移旧块、撞名要拒写）────
+{
+  const np = await import(pathToFileURL(join(root, 'lib', 'native-provider.js')).href)
+
+  function mkStore(extra) {
+    return {
+      inherited: { providers: { magpie: { displayName: 'Magpie', api: 'openai-completions', models: [{ id: 'et6/x' }] }, ...(extra || {}) } },
+      override: {},
+    }
+  }
+  function mkCtx(store) {
+    return {
+      get(name) {
+        if (name !== 'configEditor') return false
+        return {
+          configuration: () => [{ entry: { id: 'llm-pi-ai' }, inherited: store.inherited, override: store.override }],
+          edit: async (entry, mutator) => {
+            const next = mutator(store.override, store.inherited)
+            store.override = { ...(next || {}) }
+          },
+        }
+      },
+    }
+  }
+
+  // a. 自定义键名：先按默认写一条，再改键名写 → 新键名有块、旧 manage-api 块被删
+  const store = mkStore()
+  const ctl = np.createNativeProvider({ ctx: mkCtx(store) })
+  await ctl.writeProviders([{ providerId: 'manage-api', baseURL: 'u', apiKey: 'k1', models: [{ id: 'a1' }] }], { baseId: 'manage-api' })
+  const before = Object.keys(store.override.providers).join(',')
+  const renamed = await ctl.writeProviders([{ providerId: 'my-gw', baseURL: 'u', apiKey: 'k1', models: [{ id: 'a1' }] }], { baseId: 'my-gw', displayName: '我的网关' })
+  const after = Object.keys(store.override.providers).join(',')
+  if (before === 'manage-api' && renamed.ok && after === 'my-gw' && store.override.providers['my-gw'].displayName === '我的网关') {
+    ok('自定义键名：写到 providers[my-gw]，旧的 manage-api 块同步删掉，显示名写进块里')
+  } else fail('键名迁移', JSON.stringify({ before, after, displayName: store.override.providers['my-gw'] && store.override.providers['my-gw'].displayName }))
+
+  // c. 显示名改了、其它路由字段不变
+  const blk = store.override.providers['my-gw']
+  if (blk.api === 'openai-completions' && blk.baseURL === 'u' && blk.models.length === 1) ok('改名只动 displayName 与键名，api/baseURL/models 不变')
+  else fail('改名其它字段', JSON.stringify(blk))
+
+  // b. 新键名已被别人的 provider 占用 → 零写入 + 状态 conflict
+  const store2 = mkStore()
+  const ctl2 = np.createNativeProvider({ ctx: mkCtx(store2) })
+  const clash = await ctl2.writeProviders([{ providerId: 'magpie', baseURL: 'u', apiKey: 'k1', models: [{ id: 'a1' }] }], { baseId: 'magpie' })
+  if (clash.ok === false && clash.state === 'conflict' && clash.conflict === true && Object.keys(store2.override).length === 0) {
+    ok('键名撞上别人的 provider（magpie）→ 不写、状态 conflict，profile 一个字节没动')
+  } else fail('撞名保护', JSON.stringify({ clash, override: Object.keys(store2.override) }))
+
+  // d/e. 面板：保存名称先 PATCH settings 再 sync；失败回滚（reload 以服务端为准）
+  const gwSrc5 = await readFile(join(root, 'src', 'parts', '30-gateway.js'), 'utf8')
+  if (/writeOp\('PATCH', '\/api\/settings', \{ nativeProviderId: nextId, nativeProviderName: nextName \}\)/.test(gwSrc5) && /runSync\(\)\.then/.test(gwSrc5)) {
+    ok('保存名称：先 PATCH settings { nativeProviderId, nativeProviderName }，成功后再 sync')
+  } else fail('保存名称接线', 'missing')
+  if (/保存失败：/.test(gwSrc5) && /setIdDraft\(null\)/.test(gwSrc5)) ok('保存失败显示后端原文并回滚输入（成功才清草稿）')
+  else fail('名称保存回滚', 'missing')
+  if (/键名和显示名都不能为空/.test(gwSrc5)) ok('空键名/空显示名在界面上就被拦住')
+  else fail('空值拦截', 'missing')
 }
 
 // ── 分组别名：本地改名只影响文案（用户「导入后分组名我要能自己改」）─────────
