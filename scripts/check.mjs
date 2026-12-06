@@ -2467,12 +2467,12 @@ try {
       if (!/已自动登录并导入[\s\S]{0,80}password/.test(monSrc) && !/setBLoginMsg\([^)]*password/.test(monSrc)) {
         ok('提示文案里不回显密码')
       } else fail('文案泄漏密码', 'found password in message')
-      if (/phase === 'timeout'/.test(monSrc) && /5 分钟内没检测到验证完成，窗口已关，可再点一次/.test(monSrc)) {
-        ok('timeout：提示「5 分钟内没检测到完成，窗口已关，可再点一次」')
+      if (/phase === 'timeout'/.test(monSrc) && /10 分钟内没检测到验证完成，窗口已关，可再点一次/.test(monSrc)) {
+        ok('timeout：提示「10 分钟内没检测到完成，窗口已关，可再点一次」')
       } else fail('timeout 文案', 'missing')
       if (/out\.closed === true \? '；后台浏览器已关闭'/.test(monSrc)) ok('captured 且 closed=true 时补「后台浏览器已关闭」')
       else fail('closed 提示', 'missing')
-      if (/keepOpen === true/.test(monSrc) && /窗口已经弹出来了/.test(monSrc)) ok('needs-manual + keepOpen：提示窗口已弹出、5 分钟限制')
+      if (/keepOpen === true/.test(monSrc) && /窗口已经弹出来了/.test(monSrc)) ok('needs-manual + keepOpen：提示窗口已弹出')
       else fail('keepOpen 提示', 'missing')
       if (pkg.includes('清除浏览器配置') && pkg.includes('browser-profile') && pkg.includes('后台浏览器已关闭')) ok('包内已含清除配置 / 已关闭 / 端点字符串')
       else fail('包内新字符串', 'missing')
@@ -2587,9 +2587,9 @@ try {
       if (timedOut.kind === 'timeout') ok('browserLogin.phase=timeout → 停表')
       else fail('判定 timeout', JSON.stringify(timedOut))
 
-      if (/function startBLoginPoll\(baseline\)/.test(monSrc) && /var BLOGIN_POLL_MS = 2500/.test(monSrc) && /var BLOGIN_POLL_MAX_MS = 300000/.test(monSrc)) {
-        ok('needs-manual+keepOpen 会启动轮询：2.5s 一次、上限 5 分钟')
-      } else fail('轮询启动', 'missing startBLoginPoll/2500/300000')
+      if (/function startBLoginPoll\(baseline\)/.test(monSrc) && /var BLOGIN_POLL_MS = 2500/.test(monSrc) && /var BLOGIN_POLL_MAX_MS = 600000/.test(monSrc)) {
+        ok('needs-manual+keepOpen 会启动轮询：2.5s 一次、上限 10 分钟')
+      } else fail('轮询启动', 'missing startBLoginPoll/2500/600000')
       if (/if \(keepOpen\) \{[\s\S]{0,260}startBLoginPoll\(baseline\)/.test(monSrc)) {
         ok('只有 keepOpen=true（窗口留给用户）才进轮询；窗口没留则只提示')
       } else fail('keepOpen 分支', 'missing startBLoginPoll inside keepOpen')
@@ -2603,9 +2603,9 @@ try {
       if (/function doBrowserLogin\(\) \{[\s\S]{0,120}stopBLoginPoll\(\)/.test(monSrc) && /function startCapture\(\) \{[\s\S]{0,80}stopBLoginPoll\(\)/.test(monSrc)) {
         ok('再次点自动登录 / 点打开站点验证 都会先停掉上一次的等待')
       } else fail('重入清理', 'missing stopBLoginPoll in doBrowserLogin/startCapture')
-      if (/if \(elapsed > BLOGIN_POLL_MAX_MS\) \{[\s\S]{0,160}5 分钟内没检测到验证完成，窗口已关，可再点一次/.test(monSrc)) {
-        ok('5 分钟到点自动停并提示可再点一次')
-      } else fail('5 分钟超时', 'missing')
+      if (/if \(elapsed > BLOGIN_POLL_MAX_MS\) \{[\s\S]{0,160}10 分钟内没检测到验证完成，窗口已关，可再点一次/.test(monSrc)) {
+        ok('10 分钟到点自动停并提示可再点一次')
+      } else fail('10 分钟超时', 'missing')
       if (/var baseline = \{[\s\S]{0,140}adminTokenExpiresAt[\s\S]{0,80}tokenStatus/.test(monSrc)) {
         ok('点击前记 baseline（到期 + tokenStatus），不靠猜')
       } else fail('baseline', 'missing')
@@ -3282,6 +3282,7 @@ try {
       stopBLoginPoll: () => { seq.push('stopPoll') },
       // 异步版取消要多停一个 status 轮询（否则状态行还会被刷回「正在加载…」）
       stopBStatusPoll: () => { seq.push('stopStatus') },
+      stopMonitorBalanceSync: () => { seq.push('stopBalance') },
       fetchJson: (channel, opts) => {
         seq.push('fetch')
         const body = JSON.parse(opts.body)
@@ -3300,7 +3301,7 @@ try {
         ok('取消走 POST /api/providers/:id/browser-login/cancel')
       } else fail('取消请求', JSON.stringify({ sentMethod, sentPath }))
       const fetchAt = seq.indexOf('fetch')
-      if (seq.indexOf('stopPoll') >= 0 && seq.indexOf('stopStatus') >= 0 && fetchAt > seq.indexOf('stopPoll')) {
+      if (seq.indexOf('stopPoll') >= 0 && seq.indexOf('stopStatus') >= 0 && seq.indexOf('stopBalance') >= 0 && fetchAt > seq.indexOf('stopPoll')) {
         ok('先 stopBLoginPoll / stopBStatusPoll 再发取消请求（两个轮询都停）')
       } else fail('取消顺序', JSON.stringify(seq))
       if (sandbox.__msg === '已取消（后台浏览器已关，令牌没动）') ok('取消成功后文案落到「已取消（后台浏览器已关，令牌没动）」')
@@ -3603,6 +3604,112 @@ try {
   else fail('余额同步文案', 'missing')
   if (/BALANCE_SYNC_MAX_MS = 40000/.test(monitorSrc) && /BALANCE_SYNC_MS = 2000/.test(monitorSrc)) ok('余额同步节奏：2 秒一次、最多 40 秒')
   else fail('余额同步节奏', 'missing')
+}
+
+// ── 余额同步：窗格关掉也要继续（用户「得自己刷新页面」）────────────────
+{
+  const monitorSrc = await readFile(join(root, 'src', 'parts', '10-monitor.js'), 'utf8')
+  const vm = await import('node:vm')
+
+  const start = monitorSrc.indexOf('var monitorBalanceSyncs = {}')
+  const end = monitorSrc.indexOf('function MonitorTokenCard(props) {', start)
+  const fnSrc = start >= 0 && end > start ? monitorSrc.slice(start, end) : ''
+
+  /** 造一个沙箱：fetchJson 按队列返回，setTimeout 手动驱动 */
+  const setup = (queue) => {
+    const timers = []
+    const seen = { reloads: 0, notes: [] }
+    const sandbox = {
+      monitorBalanceSyncs: {},
+      monitorMoneyShort: (v) => Number(v).toFixed(2),
+      setTimeout: (fn, ms) => { timers.push({ fn, ms }); return timers.length },
+      clearTimeout: (id) => { if (timers[id - 1]) timers[id - 1].fn = () => {} },
+      Date,
+      fetchJson: () => Promise.resolve({ ok: true, status: 200, body: { providers: [queue.shift() || null].filter(Boolean) } }),
+      ctx: { reload: () => { seen.reloads += 1 } },
+    }
+    vm.createContext(sandbox)
+    vm.runInContext(fnSrc, sandbox)
+    return { sandbox, timers, seen }
+  }
+  const drive = async (timers, rounds) => {
+    for (let i = 0; i < rounds && timers.length; i += 1) {
+      const job = timers.shift()
+      if (typeof job.fn === 'function') job.fn()
+      await new Promise((r) => setTimeout(r, 10))
+    }
+  }
+
+  if (!fnSrc) fail('余额同步函数存在', '没找到 monitorBalanceSync')
+  else {
+    // ① 没有任何「组件/弹窗」概念：轮询独立存在，多轮之后仍在跑（= 关窗格也不会停）
+    {
+      const { sandbox, timers } = setup([
+        { id: 'p1', quotaRemaining: 9.0, balanceCheckedAt: 'T0', tokenStatus: 'ok' },
+        { id: 'p1', quotaRemaining: 9.0, balanceCheckedAt: 'T0', tokenStatus: 'ok' },
+        { id: 'p1', quotaRemaining: 9.19, balanceCheckedAt: 'T1', tokenStatus: 'ok' },
+      ])
+      sandbox.monitorBalanceSync('p1', sandbox.ctx, { balance: '9', at: 'T0', status: 'ok' }, () => {})
+      const firstDelay = timers.length ? timers[0].ms : null
+      await drive(timers, 2)
+      const stillRunning = Boolean(sandbox.monitorBalanceSyncs['p1'])
+      if (firstDelay === 2000) ok('余额同步间隔 2 秒')
+      else fail('余额同步间隔', String(firstDelay))
+      if (stillRunning) ok('余额没变化时继续轮询（不因窗格关闭而停）')
+      else fail('继续轮询', '提前停了')
+      await drive(timers, 2)
+      if (!sandbox.monitorBalanceSyncs['p1']) ok('拿到变化后自己收手（不长期占着定时器）')
+      else fail('收手', '还在跑')
+    }
+
+    // ② 判据不止余额：balanceCheckedAt 变化也算已更新 → ctx.reload 被调
+    {
+      const { sandbox, timers, seen } = setup([
+        { id: 'p1', quotaRemaining: 9.0, balanceCheckedAt: 'T0', tokenStatus: 'ok' },
+        { id: 'p1', quotaRemaining: 9.0, balanceCheckedAt: 'T9', tokenStatus: 'ok' },
+      ])
+      sandbox.monitorBalanceSync('p1', sandbox.ctx, { balance: '9', at: 'T0', status: 'ok' }, (t) => seen.notes.push(t))
+      await drive(timers, 3)
+      if (seen.reloads === 1) ok('balanceCheckedAt 变化（余额数字没变）也会触发面板刷新')
+      else fail('采集时间判据', JSON.stringify(seen))
+      if (seen.notes.some((t) => /余额已同步/.test(t))) ok('同步完成给一句「余额已同步（X）」')
+      else fail('完成文案', JSON.stringify(seen.notes))
+    }
+
+    // ③ 取消要停表
+    {
+      const { sandbox, timers } = setup([{ id: 'p1', quotaRemaining: 9.0, balanceCheckedAt: 'T0', tokenStatus: 'ok' }])
+      const handle = sandbox.monitorBalanceSync('p1', sandbox.ctx, { balance: '9', at: 'T0', status: 'ok' }, () => {})
+      handle.stop()
+      const alive = Boolean(sandbox.monitorBalanceSyncs['p1'])
+      const before = timers.length
+      await drive(timers, 2)
+      if (!alive && sandbox.monitorBalanceSyncs['p1'] === undefined) ok('点「取消」后余额同步停表（注册表也清掉）')
+      else fail('取消停表', JSON.stringify({ alive, before, left: timers.length }))
+    }
+
+    // ④ 超时文案
+    {
+      const { sandbox, timers, seen } = setup([])
+      const realNow = Date.now
+      let skew = 0
+      sandbox.Date = { now: () => realNow() + skew }
+      sandbox.monitorBalanceSync('p1', sandbox.ctx, { balance: '9', at: 'T0', status: 'ok' }, (t) => seen.notes.push(t))
+      skew = 41000
+      await drive(timers, 2)
+      if (seen.notes.some((t) => /余额还没同步上来/.test(t) && /立即同步/.test(t))) ok('40 秒超时提示「余额还没同步上来，可点卡片上的立即同步」')
+      else fail('超时文案', JSON.stringify(seen.notes))
+      sandbox.Date = Date
+    }
+  }
+
+  // 组件卸载不得掐掉余额轮询（只在用户点取消时停）
+  if (/function cancelBrowserLoginRun\(\)[\s\S]{0,200}stopMonitorBalanceSync\(providerId\)/.test(monitorSrc)) {
+    ok('停止余额同步只挂在「取消」上（不挂在组件卸载）')
+  } else fail('取消停表接线', 'missing')
+  const unmountEffect = monitorSrc.slice(monitorSrc.indexOf('React.useEffect(function () {'), monitorSrc.indexOf('}, [])', monitorSrc.indexOf('React.useEffect(function () {')))
+  if (unmountEffect.indexOf && unmountEffect.indexOf('stopMonitorBalanceSync') < 0) ok('卸载清理里没有停余额轮询（窗格关了照样同步）')
+  else fail('卸载清理', '把余额轮询一起停了')
 }
 
 // ── 结果 ────────────────────────────────────────────────────────────
