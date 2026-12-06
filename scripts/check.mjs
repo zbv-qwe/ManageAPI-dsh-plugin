@@ -2431,9 +2431,26 @@ try {
       if (detailText.includes('清除浏览器配置')) ok('详情弹窗里有「清除浏览器配置」按钮')
       else fail('清除配置按钮渲染', detailText.slice(0, 200))
 
-      if (/phase === 'needs-credentials'/.test(monSrc) && /先在账号密码区填一次账号密码，才能自动登录/.test(monSrc)) {
-        ok('needs-credentials：提示「先在账号密码区填一次账号密码」')
+      if (/phase === 'needs-credentials'/.test(monSrc) && /请先填账号密码（密码只在本机加密保存/.test(monSrc)) {
+        ok('needs-credentials：提示「请先填账号密码」')
       } else fail('needs-credentials 文案', 'missing')
+      // 自动登录要带上当前输入框的凭据（不必先点「登录并启用续期」保存）
+      {
+        const build = internals.monitorBrowserLoginPayload
+        if (typeof build !== 'function') throw new Error('monitorBrowserLoginPayload 未导出')
+        const filled = build('  me@example.com  ', ' p@ss word ')
+        const empty = build('', '')
+        const onlyPass = build('   ', 'secret')
+        if (filled.user === 'me@example.com' && filled.password === ' p@ss word ' && Object.keys(empty).length === 0 && onlyPass.user === '' && onlyPass.password === 'secret') {
+          ok('自动登录凭据体：账号 trim、密码原样（空格保留）、两者都空才不带', JSON.stringify({ filled, empty, onlyPass }))
+        } else fail('自动登录凭据体', JSON.stringify({ filled, empty, onlyPass }))
+      }
+      if (/setPass\(''\)[\s\S]{0,120}已自动登录并导入/.test(monSrc)) ok('自动登录成功后清空密码框（凭据已由后端保存）')
+      else fail('成功后清空密码', 'missing')
+      // 密码不能出现在任何提示/错误文案里
+      if (!/已自动登录并导入[\s\S]{0,80}password/.test(monSrc) && !/setBLoginMsg\([^)]*password/.test(monSrc)) {
+        ok('提示文案里不回显密码')
+      } else fail('文案泄漏密码', 'found password in message')
       if (/phase === 'timeout'/.test(monSrc) && /5 分钟内没检测到验证完成，窗口已关，可再点一次/.test(monSrc)) {
         ok('timeout：提示「5 分钟内没检测到完成，窗口已关，可再点一次」')
       } else fail('timeout 文案', 'missing')

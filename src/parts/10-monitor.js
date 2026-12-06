@@ -383,6 +383,17 @@ function MonitorTokenDetail(props) {
  * 捕获结果的一句话：**必须带到期时间**（后端 expiresAt → 链上的 → 该站 adminTokenExpiresAt），
  * 缺到少一个就写「时间未知」，绝不出现「到期 —」。
  */
+/**
+ * 「自动登录」要带的凭据：账号裁空白，密码原样（空格可能是密码的一部分），
+ * 两者都空就不带 —— 交给后端用已保存的 loginCred。
+ */
+function monitorBrowserLoginPayload(user, pass) {
+  var u = String(user || '').trim()
+  var pw = String(pass || '')
+  if (!u && !pw) return {}
+  return { user: u, password: pw }
+}
+
 function monitorCaptureText(reason, chain, expiresAt, fallbackExpiresAt) {
   var ch = chain || {}
   var raw = expiresAt || ch.expiresAt || fallbackExpiresAt || null
@@ -2124,7 +2135,12 @@ function MonitorLoginForm(props) {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       timeoutMs: 120000,
-      body: JSON.stringify({ method: 'POST', path: '/api/providers/' + encodeURIComponent(providerId) + '/browser-login', payload: {} }),
+      // 带上当前输入框里的账号密码：用户刚填的凭据不必先「登录保存」也能直接用
+      body: JSON.stringify({
+        method: 'POST',
+        path: '/api/providers/' + encodeURIComponent(providerId) + '/browser-login',
+        payload: monitorBrowserLoginPayload(user, pass),
+      }),
     }).then(function (res) {
       setBLoginBusy(false)
       var body = (res && res.body) || {}
@@ -2133,6 +2149,7 @@ function MonitorLoginForm(props) {
       if (res && res.ok && phase === 'captured') {
         setBLoginPhase('captured')
         var exp = out.expiresAt || (out.chain && out.chain.expiresAt) || null
+        setPass('')
         setBLoginMsg('已自动登录并导入' + (exp ? '（到期 ' + monitorStamp(exp) + '）' : '') + (out.chain && out.chain.method ? '；续期链：' + monitorRenewMethodLabel(out.chain.method) : '') + (out.closed === true ? '；后台浏览器已关闭' : ''))
         if (typeof ctx.reload === 'function') ctx.reload()
         return
@@ -2147,7 +2164,7 @@ function MonitorLoginForm(props) {
       }
       if (res && res.ok && phase === 'needs-credentials') {
         setBLoginPhase('needs-credentials')
-        setBLoginMsg('先在账号密码区填一次账号密码，才能自动登录')
+        setBLoginMsg('请先填账号密码（密码只在本机加密保存，不会发给别处）')
         return
       }
       if (res && res.ok && phase === 'timeout') {
