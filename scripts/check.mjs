@@ -2441,9 +2441,13 @@ try {
         const filled = build('  me@example.com  ', ' p@ss word ')
         const empty = build('', '')
         const onlyPass = build('   ', 'secret')
+        const userOnly = build(' me@example.com ', '')
         if (filled.user === 'me@example.com' && filled.password === ' p@ss word ' && Object.keys(empty).length === 0 && onlyPass.user === '' && onlyPass.password === 'secret') {
           ok('自动登录凭据体：账号 trim、密码原样（空格保留）、两者都空才不带', JSON.stringify({ filled, empty, onlyPass }))
         } else fail('自动登录凭据体', JSON.stringify({ filled, empty, onlyPass }))
+        if (userOnly.user === 'me@example.com' && !('password' in userOnly)) {
+          ok('只填账号、密码留空时只发 {user}（后端沿用已保存密码）', JSON.stringify(userOnly))
+        } else fail('空密码只发 user', JSON.stringify(userOnly))
       }
       if (/setPass\(''\)[\s\S]{0,120}已自动登录并导入/.test(monSrc)) ok('自动登录成功后清空密码框（凭据已由后端保存）')
       else fail('成功后清空密码', 'missing')
@@ -2497,6 +2501,43 @@ try {
       else fail('包内清理字符串', 'missing')
     } catch (err) {
       fail('清理后台浏览器', String(err && err.message ? err.message : err))
+    }
+
+    // ── 账号密码「填一次就记住」：账户预填、密码留空沿用 ──
+    try {
+      const monSrc = await readFile(join(root, 'src', 'parts', '10-monitor.js'), 'utf8')
+      const pkg = await readFile(join(root, 'lib', 'client.js'), 'utf8')
+      if (/React\.useState\(String\(\(provider && provider\.loginUserName\) \|\| ''\)\)/.test(monSrc)) {
+        ok('账号输入框预填 provider.loginUserName（不用每次重敲）')
+      } else fail('账号预填', 'missing loginUserName init')
+      if (/placeholder: \(provider && provider\.hasLoginCred\) \? '已保存（留空即沿用上次密码）'/.test(monSrc)) {
+        ok('密码框留空且 placeholder 说明「已保存（留空即沿用上次密码）」')
+      } else fail('密码 placeholder', 'missing')
+      if (/var hasSaved = Boolean\(provider && provider\.hasLoginCred\)/.test(monSrc) && /!user\.trim\(\) && !pass && !hasSaved/.test(monSrc)) {
+        ok('已保存凭据时允许密码留空直接登录')
+      } else fail('留空可登录', 'missing')
+      if (!/账号和密码都要填/.test(monSrc)) ok('不再强制「账号和密码都要填」')
+      else fail('旧校验残留', 'still requiring both')
+
+      // 渲染：账号框 value 预填、密码框 value 为空
+      const inputs = []
+      const walk = (n) => {
+        if (!n || typeof n !== 'object') return
+        if (Array.isArray(n)) { n.forEach(walk); return }
+        if (typeof n.type === 'function') { walk(n.type(n.props)); return }
+        if (n.type === 'input') inputs.push(n.props)
+        if (n.props && n.props.children !== undefined) walk(n.props.children)
+      }
+      walk(internals.MonitorLoginForm({ providerId: 'p1', provider: { id: 'p1', loginUserName: 'zhengzhihao233@gmail.com', hasLoginCred: true }, ctx: { reload() {}, togglePane() {}, notify() {} }, tab: 'account' }))
+      const acc = inputs.find((p) => p.type === 'text')
+      const pwd = inputs.find((p) => p.type === 'password')
+      if (acc && acc.value === 'zhengzhihao233@gmail.com' && pwd && pwd.value === '' && String(pwd.placeholder).includes('已保存')) {
+        ok('渲染验证：账号预填、密码空且提示「已保存」')
+      } else fail('登录窗格预填渲染', JSON.stringify({ acc: acc && acc.value, pwd: pwd && pwd.value, ph: pwd && pwd.placeholder }))
+      if (pkg.includes('已保存（留空即沿用上次密码）') && pkg.includes('loginUserName')) ok('包内已含预填与「已保存」文案')
+      else fail('包内预填字符串', 'missing')
+    } catch (err) {
+      fail('账号密码记住（预填/留空沿用）', String(err && err.message ? err.message : err))
     }
 
     // ── 全局样式收口：内联字号/圆角/间距不再写死，颜色走令牌 ──

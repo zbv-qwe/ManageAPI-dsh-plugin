@@ -390,7 +390,10 @@ function MonitorTokenDetail(props) {
 function monitorBrowserLoginPayload(user, pass) {
   var u = String(user || '').trim()
   var pw = String(pass || '')
+  // 都空：完全用库里已保存的凭据
   if (!u && !pw) return {}
+  // 只填了账号：密码沿用已保存的那份（后端支持 {user} 不带 password）
+  if (!pw) return { user: u }
   return { user: u, password: pw }
 }
 
@@ -2063,7 +2066,8 @@ function MonitorLoginForm(props) {
     if (props.tab) setSection(props.tab)
   }, [props.tab])
 
-  var userPair = React.useState('')
+  // 账号预填已保存的用户名；密码永远留空（留空＝沿用库里加密保存的那份）
+  var userPair = React.useState(String((provider && provider.loginUserName) || ''))
   var user = userPair[0]
   var setUser = userPair[1]
   var passPair = React.useState('')
@@ -2207,8 +2211,9 @@ function MonitorLoginForm(props) {
 
   function submit() {
     if (busy) return
-    if (!user.trim() || !pass) {
-      setErr('账号和密码都要填')
+    var hasSaved = Boolean(provider && provider.hasLoginCred)
+    if (!user.trim() && !pass && !hasSaved) {
+      setErr('请先填账号密码')
       return
     }
     setBusy(true)
@@ -2216,11 +2221,9 @@ function MonitorLoginForm(props) {
     function attempt(confirmUnknown) {
       // 站点慢/不响应时不能让按钮永远停在「登录中」：20 秒没有结果就当超时失败
       var timer = null
-      var request = writeOp('POST', '/api/providers/' + encodeURIComponent(providerId) + '/login', {
-        user: user.trim(),
-        password: pass,
-        ...(confirmUnknown ? { confirmUnknown: true } : {}),
-      })
+      var loginBody = monitorBrowserLoginPayload(user, pass)
+      if (confirmUnknown) loginBody.confirmUnknown = true
+      var request = writeOp('POST', '/api/providers/' + encodeURIComponent(providerId) + '/login', loginBody)
       var timeout = new Promise(function (resolve) {
         timer = setTimeout(function () {
           resolve({ ok: false, error: '请求超时：20 秒没有响应（站点慢或不可达）。若稍后其实成功了，刷新面板即可看到；没成功请重试，或改用「导入登录响应」' })
@@ -2341,7 +2344,7 @@ function MonitorLoginForm(props) {
       }),
       h('input', {
         type: 'password',
-        placeholder: '密码',
+        placeholder: (provider && provider.hasLoginCred) ? '已保存（留空即沿用上次密码）' : '密码',
         value: pass,
         disabled: busy,
         onChange: function (event) { setPass(event.target.value) },
