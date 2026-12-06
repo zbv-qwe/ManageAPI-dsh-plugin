@@ -2447,6 +2447,41 @@ try {
       fail('清除浏览器配置与新 phase 文案', String(err && err.message ? err.message : err))
     }
 
+    // ── 清理后台浏览器：只关进程不删会话，与「清除配置」区分 ──
+    try {
+      const monSrc = await readFile(join(root, 'src', 'parts', '10-monitor.js'), 'utf8')
+      const pkg = await readFile(join(root, 'lib', 'client.js'), 'utf8')
+      const { resolveWrite, summarizeWrite } = await import(pathToFileURL(join(root, 'lib', 'write-proxy.js')).href)
+
+      const rule = resolveWrite('POST', '/api/browser/cleanup')
+      if (rule && rule.name === '清理后台浏览器') ok('白名单放行 POST /api/browser/cleanup')
+      else fail('白名单 cleanup', JSON.stringify(rule))
+      const slim = summarizeWrite({ ok: true, killed: 3 }, {}, '/api/browser/cleanup')
+      if (slim.cleanup && slim.cleanup.killed === 3) ok('cleanup 回传 killed 数（面板能报 N 个）')
+      else fail('cleanup 回传', JSON.stringify(slim))
+      const zero = summarizeWrite({ ok: true, killed: 0 }, {}, '/api/browser/cleanup')
+      if (zero.cleanup && zero.cleanup.killed === 0) ok('killed=0 也如实回传（走「没有需要清理的」文案）')
+      else fail('cleanup 0 回传', JSON.stringify(zero))
+
+      if (/只关进程，不删登录会话/.test(monSrc) && /已关闭 ' \+ n \+ ' 个后台浏览器进程/.test(monSrc) && /'没有需要清理的'/.test(monSrc)) {
+        ok('清理确认 + 两种结果文案（N 个 / 没有需要清理的）')
+      } else fail('清理文案', 'missing')
+      if (/setCleanupBusy\(true\)/.test(monSrc) && (monSrc.match(/setCleanupBusy\(false\)/g) || []).length >= 1) ok('清理期间置忙，回来恢复按钮')
+      else fail('清理 busy 恢复', 'missing')
+      if (/title: '[^']*只关掉我们起的后台浏览器进程，不删登录会话[^']*'/.test(monSrc) && /title: '[^']*会丢已保存的登录会话[^']*'/.test(monSrc)) {
+        ok('两个按钮 title 区分清楚：清理进程 vs 删配置')
+      } else fail('按钮文案区分', 'missing')
+
+      const detailText = textOf(internals.MonitorTokenDetail({ provider: { id: 'p1', name: '秋', longTerm: { tier: 'auto', reason: 'ok' } }, onClose() {}, actions: {}, cleanupBusy: false })).replace(/\s+/g, ' ')
+      if (detailText.includes('清理后台浏览器') && detailText.includes('清除浏览器配置')) {
+        ok('详情弹窗：清理后台浏览器 与 清除浏览器配置 并列')
+      } else fail('详情并列按钮', detailText.slice(0, 200))
+      if (pkg.includes('清理后台浏览器') && pkg.includes('/api/browser/cleanup')) ok('包内已含清理按钮与端点字符串')
+      else fail('包内清理字符串', 'missing')
+    } catch (err) {
+      fail('清理后台浏览器', String(err && err.message ? err.message : err))
+    }
+
     // ── 全局样式收口：内联字号/圆角/间距不再写死，颜色走令牌 ──
     try {
       const parts = ['05-overview.js', '10-monitor.js', '20-free.js', '30-gateway.js', '40-benchmark.js', '50-pricing.js', '60-decision.js', '70-probes.js', '80-usage.js']
