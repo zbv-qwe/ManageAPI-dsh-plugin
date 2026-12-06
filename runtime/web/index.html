@@ -1,0 +1,1141 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>ManageAPI · 个人专属API网关</title>
+  <link rel="stylesheet" href="/style.css" />
+  <link rel="stylesheet" href="/protocol.css" />
+</head>
+<body>
+  <div class="shell">
+    <aside class="sidebar">
+      <div class="brand">
+        <span class="logo">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 2 2 7l10 5 10-5-10-5Z" /><path d="m2 17 10 5 10-5" /><path d="m2 12 10 5 10-5" />
+          </svg>
+        </span>
+        <div class="brand-text">
+          <h1>ManageAPI</h1>
+          <span class="sub">个人专属API网关</span>
+        </div>
+      </div>
+
+      <nav class="nav" id="nav">
+        <button data-tab="overview" class="active">
+          <svg viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/></svg>
+          <span class="nav-text"><span class="nav-title" data-i18n="概览">概览</span><span class="nav-desc" data-i18n="状态与排名">状态与排名</span></span>
+        </button>
+        <button data-tab="monitor">
+          <svg viewBox="0 0 24 24"><path d="M3 3v18h18"/><polyline points="7 14 11 8 15 12 20 4"/></svg>
+          <span class="nav-text"><span class="nav-title" data-i18n="站点">站点</span><span class="nav-desc" data-i18n="余额与分组">余额与分组</span></span>
+        </button>
+        <!-- 免费页暂藏（代码全部保留，恢复 = 取消注释 + app.js 里 HIDDEN_TABS 移除 'free'）
+        <button data-tab="free">
+          <svg viewBox="0 0 24 24"><polyline points="20 12 20 22 4 22 4 12"/><rect x="2" y="7" width="20" height="5"/><line x1="12" y1="22" x2="12" y2="7"/><path d="M12 7H7.5a2.5 2.5 0 0 1 0-5C11 2 12 7 12 7z"/><path d="M12 7h4.5a2.5 2.5 0 0 0 0-5C13 2 12 7 12 7z"/></svg>
+          <span class="nav-text"><span class="nav-title" data-i18n="免费">免费</span><span class="nav-desc" data-i18n="额度与积分">额度与积分</span></span>
+        </button>
+        -->
+        <button data-tab="route">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="5" cy="6" r="2.5"/><circle cx="19" cy="6" r="2.5"/><circle cx="12" cy="18" r="2.5"/><path d="M7.5 6h9"/><path d="M5 8.5v4a3 3 0 0 0 3 3h2"/><path d="M19 8.5v4a3 3 0 0 1-3 3h-2"/></svg>
+          <span class="nav-text"><span class="nav-title" data-i18n="路由">路由</span><span class="nav-desc" data-i18n="实时 · 网关正在做的决定">实时 · 网关正在做的决定</span></span>
+        </button>
+        <button data-tab="decision">
+          <svg viewBox="0 0 24 24"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></svg>
+          <span class="nav-text"><span class="nav-title" data-i18n="智能决策">智能决策</span><span class="nav-desc" data-i18n="选站与手动调整">选站与手动调整</span></span>
+        </button>
+        <button data-tab="priceboard">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 20h18"/><path d="M6 20V9"/><path d="M12 20V4"/><path d="M18 20v-7"/></svg>
+          <span class="nav-text"><span class="nav-title" data-i18n="数据比价">数据比价</span><span class="nav-desc" data-i18n="哪家实惠">哪家实惠</span></span>
+        </button>
+        <button data-tab="probes">
+          <svg viewBox="0 0 24 24"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
+          <span class="nav-text"><span class="nav-title" data-i18n="探针">探针</span><span class="nav-desc" data-i18n="检测是否偷工">检测是否偷工</span></span>
+        </button>
+        <button data-tab="protocol">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16"/><path d="M4 12h10"/><path d="M4 17h7"/><circle cx="19" cy="12" r="2.5"/><circle cx="14" cy="17" r="2.5"/></svg>
+          <span class="nav-text"><span class="nav-title" data-i18n="协议探查">协议探查</span><span class="nav-desc" data-i18n="表面协议与真实协议">表面协议与真实协议</span></span>
+        </button>
+        <button data-tab="gateway">
+          <svg viewBox="0 0 24 24"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
+          <span class="nav-text"><span class="nav-title" data-i18n="网关">网关</span><span class="nav-desc" data-i18n="一个入口接管">一个入口接管</span></span>
+        </button>
+        <button data-tab="benchmark">
+          <svg viewBox="0 0 24 24"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/></svg>
+          <span class="nav-text"><span class="nav-title" data-i18n="基准价">基准价</span><span class="nav-desc" data-i18n="基准价参照">基准价参照</span></span>
+        </button>
+        <button data-tab="usage">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3v18h18"/><rect x="7" y="12" width="3" height="6"/><rect x="12" y="8" width="3" height="10"/><rect x="17" y="5" width="3" height="13"/></svg>
+          <span class="nav-text"><span class="nav-title" data-i18n="用量">用量</span><span class="nav-desc" data-i18n="按 Key / 模型 / 站点统计">按 Key / 模型 / 站点统计</span></span>
+        </button>
+        <button data-tab="diagnosis">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v6"/><path d="M8.5 9h7l3 12h-13z"/><path d="M10 13h4"/><path d="M12 11v6"/></svg>
+          <span class="nav-text"><span class="nav-title" data-i18n="诊断系统">诊断系统</span><span class="nav-desc" data-i18n="报错归因与异常体检">报错归因与异常体检</span></span>
+        </button>
+      </nav>
+
+      <div class="sidebar-foot">
+        <div class="side-duo">
+          <button type="button" class="side-link" data-act="show-help">
+            <svg viewBox="0 0 24 24"><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H20v15.5H6.5A2.5 2.5 0 0 0 4 21z"/><path d="M4 18.5V5.5"/><path d="M8 7h8"/></svg>
+            <span data-i18n="文档">文档</span>
+          </button>
+          <div class="lang-wrap side-lang">
+            <button id="lang-btn" class="lang-btn" type="button" title="切换语言" aria-label="切换语言" data-i18n-title="切换语言">
+              <span id="lang-label">CN</span>
+              <svg class="lang-chev" viewBox="0 0 24 24"><polyline points="6 15 12 9 18 15"/></svg>
+            </button>
+            <div id="lang-menu" class="lang-menu" hidden>
+              <button type="button" class="lang-item" data-act="set-lang" data-lang="en">
+                <span class="lang-code">EN</span>
+                <span class="lang-name">English</span>
+              </button>
+              <button type="button" class="lang-item" data-act="set-lang" data-lang="zh">
+                <span class="lang-code">CN</span>
+                <span class="lang-name">中文</span>
+                <svg class="lang-check" viewBox="0 0 24 24"><polyline points="20 6 9 17 4 12"/></svg>
+              </button>
+            </div>
+          </div>
+        </div>
+        <button type="button" class="side-link" data-act="show-contact">
+          <svg viewBox="0 0 24 24"><rect x="2.5" y="4.5" width="19" height="15" rx="2.5"/><path d="m3 7 9 6 9-6"/></svg>
+          <span data-i18n="联系我们">联系我们</span>
+        </button>
+        <button type="button" class="side-link" id="theme-btn">
+          <svg id="theme-icon" viewBox="0 0 24 24"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+          <span id="theme-label" data-i18n="深色模式">深色模式</span>
+        </button>
+        <button type="button" class="side-link" id="sidebar-toggle" data-act="toggle-sidebar">
+          <svg viewBox="0 0 24 24"><polyline points="11 17 6 12 11 7"/><polyline points="18 17 13 12 18 7"/></svg>
+          <span id="sidebar-label" data-i18n="收起">收起</span>
+        </button>
+      </div>
+    </aside>
+
+    <main>
+      <header class="topbar">
+        <div class="topbar-left">
+          <h2 id="page-title">概览</h2>
+          <span id="page-sub" class="topbar-sub"></span>
+        </div>
+        <div class="topbar-right">
+        <!-- 协议探查页专属：探查/记录视图切换，只在 tab=protocol 时显示 -->
+        <div class="seg pp-top-seg" id="protocol-top-seg" hidden>
+          <button type="button" data-protocol-view="probe" class="active">协议探查</button>
+          <button type="button" data-protocol-view="records">协议记录</button>
+        </div>
+          <div class="top-spend-wrap">
+            <button id="top-spend" class="top-spend" type="button" title="实际消费 · 今天" hidden>
+              <span class="ts-label" id="top-spend-label">花费 · 今天</span>
+              <b class="ts-value" id="top-spend-value">—</b>
+              <svg class="ts-chev" viewBox="0 0 24 24"><polyline points="6 9 12 15 18 9"/></svg>
+            </button>
+            <div id="top-spend-menu" class="top-spend-menu" hidden>
+              <button type="button" class="spend-item is-on" data-spend-range="today"><span data-i18n="今天">今天</span></button>
+              <button type="button" class="spend-item" data-spend-range="week"><span data-i18n="本周">本周</span></button>
+              <button type="button" class="spend-item" data-spend-range="month"><span data-i18n="本月">本月</span></button>
+            </div>
+          </div>
+          <div class="notify-wrap">
+            <button id="notify-btn" class="notify-btn" type="button" aria-label="通知" data-i18n-title="通知">
+              <svg class="nb-bell" viewBox="0 0 24 24"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>
+              <svg class="nb-alert" viewBox="0 0 24 24"><path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
+              <span id="notify-dot" class="notify-dot" hidden></span>
+            </button>
+            <div id="notify-panel" class="notify-panel" hidden>
+              <div class="notify-head">
+                <div class="notify-tabs">
+                  <button type="button" class="notify-tab is-on" data-notify-tab="notif"><span data-i18n="通知">通知</span><span class="nt-count" id="notif-tab-count" hidden></span></button>
+                  <button type="button" class="notify-tab" data-notify-tab="alerts"><span data-i18n="告警">告警</span><span class="nt-count" id="alert-tab-count" hidden></span></button>
+                </div>
+                <button class="ghost tiny" data-act="mark-read" data-i18n="全部已读">全部已读</button>
+              </div>
+              <div id="notify-list" class="notify-list"></div>
+            </div>
+          </div>
+          <div class="refresh-group" role="group" aria-label="刷新">
+            <button id="autorefresh-btn" class="rg-btn rg-auto" type="button" data-act="toggle-autorefresh" title="自动刷新：开着，每 15 秒一次；点一下关闭">
+              <span class="dot green" id="autorefresh-dot"></span>
+            </button>
+            <span class="rg-sep" aria-hidden="true"></span>
+            <button id="refresh-btn" class="rg-btn rg-manual" type="button" data-act="refresh-state" title="手动刷新一次" data-i18n-title="手动刷新一次">
+              <span data-i18n="刷新">刷新</span>
+            </button>
+          </div>
+          <div class="global-search-wrap">
+            <input id="global-search" class="global-search" type="search"
+              placeholder="搜索站点 / 模型 / 分组 / Key…"
+              autocomplete="off" spellcheck="false" />
+            <div id="global-search-results" class="global-search-results" hidden></div>
+          </div>
+          <div id="topbar-badges" style="display:flex;gap:8px"></div>
+        </div>
+      </header>
+
+      <div class="content">
+        <section id="view-overview" class="view"></section>
+        <section id="view-monitor" class="view" hidden></section>
+        <section id="view-route" class="view wide" hidden></section>
+        <section id="view-decision" class="view wide" hidden></section>
+        <section id="view-priceboard" class="view wide" hidden></section>
+        <section id="view-probes" class="view wide" hidden></section>
+        <section id="view-protocol" class="view wide" hidden></section>
+        <section id="view-protocol-records" class="view wide" hidden></section>
+        <section id="view-gateway" class="view" hidden></section>
+        <section id="view-usage" class="view" hidden></section>
+        <section id="view-free" class="view" hidden></section>
+
+        <section id="view-benchmark" class="view wide" hidden></section>
+        <section id="view-diagnosis" class="view wide" hidden></section>
+
+        <section id="view-help" class="view" hidden>
+          <div class="doc" data-lang-block="zh">
+            <p class="doc-lead">
+              ManageAPI 解决一个问题：<b>你买了几个 AI 中转站，但不知道哪个更划算、哪个在偷工减料</b>。
+              它把这些站放在一起比价、定期检测质量，然后用一个本地网关替你自动选站。
+              全部在本机运行，数据不出本机。
+            </p>
+
+            <h3 class="doc-h3">快速开始</h3>
+            <ol class="doc-steps">
+              <li><b>站点</b> 页添加中转站（地址结尾要带 <code>/v1</code>），粘贴它的 Key</li>
+              <li>点 <b>一键同步</b>：拉模型、读余额、识别分组一次跑完；没填「令牌」时跳过识别分组</li>
+              <li>同步没认出分组，就点 <b>导入倍率</b>，在分组列表里手动选你买的那个</li>
+              <li>缺基准价的模型，去 <b>基准价</b> 页补上，或者载入内置参考价</li>
+              <li>去 <b>探针</b> 页跑一次检测，让程序知道哪些站可信</li>
+              <li>程序会按评分体系自动决定用哪个站，也可以在 <b>智能决策</b> 页手动调整先后</li>
+              <li>去 <b>网关</b> 页复制地址和 Key，填进 DSH 等 agent 平台</li>
+              <li>界面右上角可以切换中英文，选择会记住</li>
+            </ol>
+
+            <h3 class="doc-h3">各页面怎么用</h3>
+
+            <h4 class="doc-h4">概览</h4>
+            <p>
+              打开就能看的总结页，不需要填任何东西。<br />
+              · <b>一句话结论</b> —— 用哪个站、按哪档算的、那个数字是多少；点模型名换模型，句子中间那三档换算法（不影响网关）<br />
+              · <b>四个指标</b> —— 站点数、模型供给数、可比较的模型数、最大价差<br />
+              · <b>需要关注</b> —— 探针判定有问题的站，按站聚合，写明原因<br />
+              · <b>站点排名</b> —— 按长期评分排序，绿点健康、黄点需关注、红点不稳定
+            </p>
+
+            <h4 class="doc-h4">站点</h4>
+            <p>
+              录入中转站和 Key 的地方，同时也是监控页：上方是余额曲线、倍率变动和上游公告，下方是站点卡。
+              一个站可以挂多个 Key。<br />
+              · <b>名称</b> —— 随便填，只用于你自己识别<br />
+              · <b>地址</b> —— 中转站给你的 API 地址，<b>结尾必须带 <code>/v1</code></b>
+              （如 <code>https://api.example.com/v1</code>）<br />
+              · <b>类型</b> —— 不确定就选「不确定」，不影响功能<br />
+              · <b>Key</b> —— 粘贴完整的 <code>sk-...</code>，加密存储，界面只显示尾号
+            </p>
+            <p>每个站点卡片上有一排按钮：</p>
+            <p>
+              · <b>一键同步</b> —— 同步模型 → 读余额 →（有「令牌」时）识别分组，串着跑完；某一步失败不影响其他步骤。<br />
+              · <b>密钥</b> —— 展开这个站的 Key 列表：加 Key、删 Key、看每把 Key 绑的分组。<br />
+              · <b>分组倍率</b> —— 展开分组倍率，改倍率或恢复站点值。详见下面「分组」一节。<br />
+              · <b>导入倍率</b> —— 读不到后台时的手动方案：列出该站所有分组，你选一个。<br />
+              · <b>用量核对</b> —— 用管理令牌拉站方记录的消费，和我们的估算对比。<br />
+              · <b>导出配置</b> —— 生成 OpenAI 兼容的配置片段，方便复制到客户端。<br />
+              · <b>令牌</b>（在站点卡片上）—— 站点后台的登录令牌，用来读余额、用量和识别分组。一个后台账号填一次，整站通用；不参与对话。<br />
+              · <b>分组</b>（在 Key 那一行）—— 显示这把 Key 属于哪个分组，点它也能打开选分组。
+            </p>
+            <p>
+              <b>令牌怎么拿</b>：浏览器登录站点后台 → F12 → Network → 点任意 <code>/api/v1/</code> 开头的请求 →
+              复制 Request Headers 里的 <code>Authorization</code> 值（去掉 <code>Bearer </code> 前缀）。
+              令牌会过期（一般 7-30 天），失效后重新复制。
+            </p>
+            <p class="doc-note">
+              界面致谢：站点卡的版式（渠道卡、分组胶囊、工具栏）参考了
+              <a href="https://github.com/bejix/upstream-ops" target="_blank" rel="noopener">bejix/upstream-ops</a>
+              的设计，只借版式；数据与交互都是本项目自己实现的。
+            </p>
+
+            <h4 class="doc-h4">分组</h4>
+            <p>
+              中转站的计费公式是 <code>模型原价 × 分组倍率</code>。倍率 0.1 就是打一折，0.3 是三折。<br />
+              <b>「分组」就是你买的那一档</b>——同一个站常常有十几个分组（特惠池、企业通道、按次计费、
+              某个模型专用的高价组），<b>同一个模型在不同分组里价格能差好几倍</b>。
+            </p>
+            <p>
+              <b>为什么必须你自己选？</b>因为「你在哪个分组」是商务事实，API 读不出来。
+              Key 只能告诉你「能调用哪些模型」，不会告诉你「属于哪一档套餐」。
+              工具能列出所有分组和倍率，但最后一步得你点。
+            </p>
+            <p>
+              <b>点「导入倍率」之后会发生什么：</b><br />
+              ① 弹出该站所有分组，每个后面标着倍率和能覆盖你几个模型，能用的排在前面<br />
+              ② 你选中自己买的那个，点「应用倍率」<br />
+              ③ 这个分组会记在 Key 上，倍率写进下面所有模型，比价 / 决策 / 路由立刻同步<br />
+              ④ 下次再点「导入倍率」，会默认选中上次那个
+            </p>
+            <p>
+              数据从哪来：有「令牌」时读 <code>/api/v1/channels/available</code>（数据最全，
+              <b>不要求站开广场</b>）；没令牌则回落「模型广场」。两条路都不通会直接告诉你原因。
+            </p>
+            <p>
+              <b>分组倍率那几行怎么看</b>：<br />
+              · 标 <b>站点值</b>（绿）—— 和站点公布的一致，没动过<br />
+              · 标 <b>自定义</b>（黄）—— 你手改过，旁边会写出站点原本是多少<br />
+              · 标 <b>混合</b> —— 这个分组下的模型倍率不一致（单独改过某几个）<br />
+              · 直接改那个输入框就是<b>自定义倍率</b>，改一次该分组下所有模型一起变<br />
+              · 出现「恢复」按钮时点一下，回到站点公布的值；顶部「全部恢复为站点值」是整个站一起还原
+            </p>
+            <p>
+              自己调倍率有实际用处：比如站方标的 0.15 你觉得有水分，按「用量核对」算出来实际是 0.18，
+              就手动改成 0.18，比价结果才准。
+            </p>
+            <p>
+              <b>怎么删掉一个分组</b>：卡片「分组」那一行的胶囊后面有个小垃圾桶图标，「分组倍率」该行末尾有「删除」，
+              比价表分组列也有删除按钮。两种来源后果不同：<br />
+              · <b>比价页「＋」复制出来的分组</b> —— 没有对应 Key，删除时连它下面的模型记录一起删，删完就没了<br />
+              · <b>Key 自带的分组</b> —— Key 保留，只清掉分组归属；之后在 Key 那一行点「选分组」重新导入，
+              模型和倍率会一起回来（不需要先手动同步）
+            </p>
+            <p>
+              <b>看某个分组里到底有哪些模型</b>：点站点卡上的分组胶囊（或「分组倍率」那一行的「N 个模型」），
+              中间会弹出一张卡片，列出这个分组同步到的全部模型和<b>实际价</b>（已乘倍率）。
+              被忽略的模型也在清单里，标着「已忽略」；已经下线的模型不显示。Esc 或点卡片外的背景关闭。
+            </p>
+
+            <h4 class="doc-h4">免费</h4>
+            <p>
+              中转站的免费模型和 Agent 平台的免费积分，单独收在一页，<b>不参与付费比价，也不参与自动选站</b>。
+              页内分两栏：<b>中转站免费模型</b> 和 <b>平台积分</b>。
+            </p>
+            <p>
+              <b>中转站免费模型</b>：实际价为 0 的模型，按指纹 / 未截断 / 额度耗尽 / 评分过期做闸门，
+              质量不达标就整个排除，不给「便宜但烂」留位置。
+            </p>
+            <p>
+              <b>平台积分</b>：WorkBuddy / CodeBuddy / ZCode 这类 Agent 产品的免费额度。<br />
+              · <b>连接</b> —— WorkBuddy / CodeBuddy 点「连接」授权后自动读积分。接口是平台给自家 IDE 用的，
+              标了「实验性」，平台升级后可能失效；失效只是读不到数据，不影响其他功能<br />
+              · <b>签到</b> —— 只有实现了自动签到的平台才显示这个按钮；签到会真实请求平台接口，成功才写账本，
+              同一天重复点只算一次。手动平台和 ZCode 没有自动签到，不会显示这个按钮<br />
+              · <b>账号</b> —— 一个平台可以挂多个账号，卡片上能切换活跃账号、删除账号<br />
+              · <b>刷新 / 诊断</b> —— 重新读额度；字段对不上时，把平台原始返回复制出来定位<br />
+              · <b>剩余</b> 指本周期还能用多少，不是套餐总量；重置时间与一次性赠量分开写
+            </p>
+            <p>
+              免费池只有显式使用时才会被调用：地址换成 <code>http://127.0.0.1:4319/free/v1</code>，
+              或者模型名前缀 <code>free/</code>。免费池用尽返回 402，<b>不会静默回落到付费</b>。
+            </p>
+
+            <h4 class="doc-h4">比价</h4>
+            <p>
+              同一个模型在不同站的价格横向对比。<br />
+              · <b>搜索框</b> —— 输入模型名过滤，右边显示「N / M 个模型」<br />
+              · <b>缓存</b> —— 单独一列：最近一次探测的缓存命中率，没探过显示「—」<br />
+              · <b>模式</b> —— 「倍率 / 价格」二选一，决定这一行按哪种方式计价<br />
+              · <b>输入价 / 输出价</b> —— 「价格」模式下直接填单价，失焦即保存<br />
+              · <b>倍率</b> —— 「倍率」模式下填：实际价 = 基准价 × 倍率，不用再填单价<br />
+              · <b>「＋」</b> —— 按当前行复制一条，给同一个模型在另一档套餐里单独记价（建出来的分组没有对应 Key）<br />
+              · <b>垃圾桶按钮</b> —— 删掉这一行所属的分组（Key 保留，可重新导入）<br />
+              · <b>¥/百万 token</b> —— 综合成本，输入按 25%、输出按 75% 加权（权重可在左下角调）<br />
+              · <b>价差</b> —— 比最便宜的贵多少百分比
+            </p>
+            <p>
+              模式是显式开关，只有当前模式的输入框可编辑。从「倍率」切到「价格」时，程序会把当前折算价
+              种进输入框，不会因为切模式让这条供给变成「未定价」而消失。
+            </p>
+            <p>
+              行里的标记：<b>「最便宜」</b>是该模型当前最低价；<b>「可疑」</b>是探针判定不可信的站，
+              价格照常显示但不参与推荐；<b>「超时」</b>是首字延迟超过你设的上限。
+              缓存命中率在单独的「缓存」列；综合成本下方的小字是空闲时段价。
+            </p>
+            <p>
+              一个站挂了多个分组时，同一个模型会出现在同一列的多行里，行内标着是哪个分组。
+              想给某个模型单独加一个分组，点行尾的 <b>「＋」</b> 复制一条再改；不想要了在「站点」页把它删掉。
+            </p>
+
+            <h4 class="doc-h4">智能决策</h4>
+            <p>
+              看路由会选谁，也能手动干预。每个模型一张表：<br />
+              · <b>绿底行</b> —— 当前会选中的那个站<br />
+              · <b>决策侧重</b> —— 顶部三档（性价比 / 价格 / 首字速度），选哪档就按哪档排，网关也跟着换<br />
+              · <b>有效成本</b> —— 价格 ÷ 质量，越小越优先（仅在「性价比」档）<br />
+              · <b>↑↓</b> —— 调整「可用」候选的先后，改完立即生效<br />
+              · <b>恢复自动</b> —— 清掉手动顺序，回到按当前决策侧重排
+            </p>
+            <p>
+              手动顺序只影响「可用」的那几条。不可信、太慢、评分过期的站默认排在后面，
+              你拖不动它——<b>可用性是硬判断，不能被手动覆盖</b>。
+              如果你确实想让可疑的站参与竞争，去探针页打开「放行可疑供给」，它们会正常参与排序，
+              状态列会标出「已放行」。
+            </p>
+
+            <h4 class="doc-h4">探针</h4>
+            <p>
+              检测站有没有偷工。每个模型可以单独点「探测」，也可以用筛选器（站点 / 分组 / 模型，可叠加取交集）圈出要探的范围再点「探测全部」，不限个数。每个模型发 5 个请求，探得越多花得越多。<br />
+              · <b>指纹</b> —— 要求精确输出固定内容，返回不对说明可能被掉包<br />
+              · <b>截断</b> —— 要求数到 120，没数完说明上游压低了 max_tokens<br />
+              · <b>计费</b> —— 返回的 prompt_tokens 远超实际请求规模，说明用量虚报<br />
+              · <b>缓存</b> —— 同一段长前缀连发两次，看第二次命中多少（这一步要发 2 个请求）。缓存数字超过 2 小时过期，过期后的下一次定时/轮巡探测自动补测；手动探测每次都测。
+            </p>
+            <p>
+              <b>点表格里任意一行会展开</b>，能看到质量是怎么算出来的，以及最近一次探测的原始返回证据。
+            </p>
+            <p>顶部设置项：</p>
+            <p>
+              · <b>自动探测</b> —— 设间隔后后台定时跑。默认 1 小时，可以关掉。模型多的话建议设长一点，
+              每次探测都要花一点 token。<br />
+              · <b>评分有效期</b> —— 超过这个时间没重新探测，评分就作废。（作废不等于不能用：详见下面的「决策」）<br />
+              · <b>定时关闭检测</b> —— 每天可以配好几段「暂停探测」的时段（如 23:00 至 07:00，
+              直接填大的那个时间就是跨夜），到点自动停、到点自动恢复。人睡了没人看评分，
+              探针还在一小时一轮地打真实请求，纯烧额度。只停探针，监控采集照常跑。<br />
+              · <b>放行可疑供给</b> —— 默认关闭。关闭时，探针判定可疑（指纹不符 / 截断 / 虚报）的站
+              不登场；打开后它们按有效成本正常参与竞争。
+            </p>
+            <p>
+              <b>打开这个开关要清楚代价</b>：可疑的站仍然按「价格 ÷ 质量」排序——质量差一半，成本就翻倍，
+              所以只有便宜到足够多才会被选中。但它确实可能给你返回掉包或截断的结果。
+              省钱优先就打开，输出可信优先就关着。首字门槛在「智能决策」页，是独立设置，不受这个开关影响。
+            </p>
+
+            <h4 class="doc-h4">网关</h4>
+            <p>
+              一个地址接管所有站，客户端只填一个 Key。<br />
+              · <b>地址</b> —— <code>http://127.0.0.1:4319/v1</code><br />
+              · <b>Key</b> —— <code>sk-mapi-...</code>，点「新建 Key」可以给每个客户端建一把<br />
+              · <b>月限额</b> —— 建 Key 时可设月度 token 上限，超了返回 429<br />
+              · <b>轮换</b> —— 某把 Key 泄露了单独换，不影响其他客户端<br />
+              · <b>局域网</b> —— 手机/平板也要用时，在上面打开「网关 → 局域网访问」开关：地址换成
+              <code>http://&lt;本机局域网IP&gt;:4319/v1</code>；面板靠一把令牌守门（点「复制带令牌的链接」即可直达）
+            </p>
+            <p>
+              <b>最近请求</b>表记录每次路由：选了谁、试了几次、耗时多少。
+              点开能看到完整的候选排序和失败原因。
+            </p>
+
+            <h4 class="doc-h4">用量</h4>
+            <p>
+              · <b>范围</b> —— 7 / 30 / 90 天切换<br />
+              · <b>按天柱图</b> —— 柱高是 token 总量，悬停看当天明细<br />
+              · <b>按 Key / 模型 / 站点</b> —— 三张表，看谁用的、用的什么、实际跑在哪家
+            </p>
+            <p>
+              <b>只有经过网关的请求才计入。</b>如果你在站上直接用，或别的客户端没走网关，那些不会算进来。
+            </p>
+
+            <h4 class="doc-h4">基准价</h4>
+            <p>
+              倍率换算的参照物：<code>实际价 = 基准价 × 倍率</code>。
+              基准价有两种来路，别混：<b>中转站基准价</b>（站方自己标的，从站点导入）和
+              <b>模型厂商官方价</b>（OpenAI、DeepSeek 这些原厂公布的定价，内置参考价和底部表单填的都是它）。
+              某个模型没有基准价，它的倍率就没法换算成钱，只能填绝对价。三个来源：<br />
+              · <b>从站点导入基准价</b> —— 选一个站，一键拉取。有「令牌」读可用渠道、没令牌读模型广场。
+              只补空缺，不覆盖你已有的<br />
+              · <b>以此站已填价为准</b> —— 把某个站已经填好的实际价整体设为基准，适合你确信它没虚标<br />
+              · <b>载入内置参考价</b> —— 工具内置的一份模型厂商官方价，启动时已自动补入，价格常变，务必核对
+            </p>
+            <p>
+              表格里可以直接改价格。「空闲输入 / 空闲输出」是峰谷定价用的（比如 DeepSeek 空闲时段半价）。
+              「来源」列会标 <code>reference:</code>（内置）、<code>channels:</code>（可用渠道）、
+              <code>plaza:</code>（模型广场）或 <code>imported:</code>（从站导入），方便分辨数据从哪来。
+            </p>
+            <p>
+              <b>导入的是哪个价？</b>是站方自己标的<b>模型原价</b>（还没乘分组倍率的那一层），
+              这样倍率才有意义。模型广场里另有一个叫「官方价」的字段，实测不少站把它填成同一个占位值
+              （比如所有 deepseek 模型都报 0.15），所以工具<b>不用它</b>。
+            </p>
+            <p>
+              页面底部还有<b>汇率（USD→CNY）</b>：只影响按美元标价的站点，人民币标价的站不受影响。
+            </p>
+
+            <h3 class="doc-h3">它是怎么工作的</h3>
+            <p>
+              整个工具是一条闭环：<b>探针产生评分 → 评分决定路由 → 路由产生真实流量 → 流量回写评分</b>。
+              下面拆开讲每一步在做什么、为什么这么做。
+            </p>
+
+            <h4 class="doc-h4">① 探针：查的是「有没有偷工」，不是「模型聪不聪明」</h4>
+            <p>
+              每次探测对一个模型发 5 个请求，分别对应中转站最常见的几种偷工方式。
+              它测的不是 MMLU 那种「模型有多聪明」——同一个模型在 A 站和 B 站能力本来就一样，
+              有差别的是<b>它们有没有老实提供服务</b>。
+            </p>
+
+            <h4 class="doc-h4">② 评分：两个维度分开算</h4>
+            <p>
+              <b>可用率</b> = 成功次数 ÷ 总次数（探针 + 真实流量一起算）<br />
+              <b>完整性</b> = 指纹通过率 × 0.5 + 未截断率 × 0.3 + 计费正常率 × 0.2<br />
+              <b>质量</b> = 可用率 × 完整性<br />
+              任一维度低于 0.8 就标记为不可用，不参与路由。
+            </p>
+            <p>
+              评分有有效期（默认 6 小时）。过期后它不再排在最前面，只作为兜底候选——
+              因为<b>一次真实调用本身就是证据</b>：先派它跑一轮，下一轮评分就有新鲜数据了。
+              所以别把过期当成「不能用」，它只是「不再是首选」。定时探测是为了让评分保持新鲜。
+            </p>
+
+            <h4 class="doc-h4">③ 决策：先筛掉，再比价</h4>
+            <p>
+              <b>准入门槛（硬约束，不登场）</b><br />
+              · <b>慢速</b> —— 首字超过「慢速档位限制」，也就是你自己设的那条线<br />
+              · <b>可疑 / 不稳定</b> —— 探针抓到掉包、截断、虚报，或真实可用率不到 80%<br />
+              · <b>没有可信样本</b> —— 探针全被额度/限流挡住，可用率根本没有分母
+            </p>
+            <p>
+              <b>能登场但只做兜底</b>：评分过期、还没探测过。它们排在健康供给之后，
+              前面的都不行时才轮到——派过去的那次真实调用会顺手把它们的数据刷新。<br />
+              <b>排序（三档可选）</b> —— 智能决策页顶部的「决策侧重」决定按什么排：
+              <b>性价比</b>按 <code>价格 ÷ 质量</code>、<b>价格</b>按名义单价、<b>首字速度</b>按首字延迟，都从小到大。
+              三档只改谁排前面，<b>不改准入</b>：可疑 / 不稳定 / 慢速 / 没有可信样本在任何一档下都不登场。
+              看板顶部那句结论有自己的档位（就长在句子里：「按 性价比|价格|首字速度 算」），只改这句话按什么算，不改网关派活。
+            </p>
+            <p>
+              <b>全部候选都不登场时，网关直接报错</b>，不会拿慢的或可疑的凑合：
+              只有慢速问题 → 报「上游速度慢于首字门槛」，其余情况 → 报「没有可用供给」，
+              错误体里逐站写明原因（<code>error.type</code> 分别是 <code>upstream_too_slow</code>
+              和 <code>no_available_supply</code>）。
+            </p>
+            <p>
+              <b>慢速档位限制</b>就在「智能决策」页顶部：点刻度条，或者填毫秒数。1000~20000ms 共 20 档，
+              按 500 为界就近取档（8600 按 9000、8499 按 8000）。每档带一个速度等级
+              （极快 / 快 / 正常 / 偏慢 / 慢），只是给人看的手感提示，判定永远比毫秒数。
+              <b>留空 = 不限</b>，那就是纯性价比模式。<br />
+              「可疑 / 不稳定」这一条可以用探针页的 <b>放行可疑供给</b> 开关关掉，首字门槛不受那个开关影响。
+            </p>
+            <p>
+              为什么用除法而不是加权求和？因为「便宜 10% 但降智 30%」的站，加权后可能仍然胜出；
+              而除以质量之后，质量掉一半成本就翻倍，再怎么便宜也压不住。
+              这个公式还天然可解释：它表示「为一份可信输出实际付了多少钱」。
+            </p>
+
+            <h4 class="doc-h4">④ 路由：首选挂了会自动换下一个</h4>
+            <p>
+              <b>这是网关的核心能力。</b>同一个模型，如果排第一的站挂了，会自动试第二个、第三个，
+              客户端完全感知不到。关键在流式转发的边界：
+              <b>必须读到第一个 chunk 并确认它不是错误，才向客户端提交响应头</b>。
+            </p>
+            <p>
+              · <b>首字节之前失败</b> —— 静默换下一个站，客户端无感<br />
+              · <b>首字节之后失败</b> —— 已经吐数据了，只能报错收尾，不能重试<br />
+              所以顺序很重要：第一个站要选最可能成功的，这就是为什么要排除不可信和太慢的。
+            </p>
+
+            <h4 class="doc-h4">⑤ 回写：真实流量也算数</h4>
+            <p>
+              探针是模拟请求，测不出「高峰期 5xx」这类问题。所以网关每次转发的成败也会累计到对应站上，
+              和探针一起算可用率。一个站探针正常、但连续 3 次真实请求失败，可用率会掉到 63%，
+              状态自动变成「不稳定」，下次路由就跳过它。
+            </p>
+
+            <h4 class="doc-h4">几个刻意的取舍</h4>
+            <p>
+              <b>延迟不参与加权排序</b> —— 延迟和价格量纲不同，硬凑成分数会失真。
+              改成一个可选上限：超过就不参与路由，规则简单可预期。<br />
+              <b>缓存命中率只展示、不折算成本</b> —— 缓存收益取决于你的使用模式。
+              前缀都不重复的话命中率就是 0，那个「便宜」对你没意义。<br />
+              <b>余额读不到就留空</b> —— 多数站不对 API Key 开放余额接口，工具不会猜一个数字填进去。
+            </p>
+
+            <h3 class="doc-h3">常见问题</h3>
+            <p>
+              <b>余额读不到？</b> 多数站不对 API Key 开放余额接口。可以在站点卡片上点「令牌」填一个后台登录令牌，
+              或者直接手动填余额。<br />
+              <b>「导入倍率」和「基准价导入」有什么区别？</b> 站点页的导入倍率写的是<b>倍率</b>，
+              基准价页的写的是<b>基准价</b>（站方标的、未乘分组倍率的那层）。两边分工：基准价归基准价页，折扣归站点页。<br />
+              <b>为什么同一个模型在两个分组里价格不一样？</b> 正常。分组背后是不同的上游渠道，
+              原价和倍率都可能不同。所以必须先选对分组，价格才有意义。<br />
+              <b>选了分组，价格还是没变？</b> 两种情况：① 那个模型没有基准价，只能填绝对价，
+              提示里会写「N 个缺基准价」，去基准价页补上；② 这个模型不在你选的分组里，会算进「未匹配」。<br />
+              <b>能不能不选分组？</b> 能，会按站点原价（倍率 1）算。价格偏贵、不会偏便宜，
+              比价方向不会错，只是不如填准了精确。<br />
+              <b>为什么结果可疑？</b> 探针发现指纹不符、输出被截断或用量虚报。点探针页的行能看到原始返回证据。<br />
+              <b>一定要用网关吗？</b> 不一定。只用来比价和检测也完全够用。网关的额外价值是自动选站、
+              一个 Key 走全部站、按客户端统计用量。<br />
+              <b>多个实例能同时跑吗？</b> 不能。daemon 会用 <code>daemon.lock</code> 拒绝第二个实例，避免两边抢同一个数据目录。
+            </p>
+
+            <h3 class="doc-h3">数据存在哪</h3>
+            <p>
+              全部在本机 <code>~/.manage-api/</code>，不联网、不上传。Key 加密存储，界面只显示尾号。
+              启动时和之后每天会自动备份到数据目录同级的 <code>manage-api-backups/</code>（含 <code>master.key</code>，默认留 30 份）。
+              恢复时 <code>db.json</code> 和 <code>master.key</code> 必须一起拷回；只恢复 db 会导致 Key 解不开。
+            </p>
+          </div>
+          <div class="doc" data-lang-block="en">
+            <p class="doc-lead">
+              ManageAPI solves one problem: <b>you bought several AI relays but cannot tell which is cheaper,
+              or which one is cutting corners</b>. It puts them side by side, probes them on a schedule,
+              then lets a local gateway pick a site for you. Everything runs on your machine — no data leaves it.
+            </p>
+
+            <h3 class="doc-h3">Quick start</h3>
+            <ol class="doc-steps">
+              <li>On <b>Sites</b>, add a relay (the base URL must end with <code>/v1</code>) and paste its key</li>
+              <li>Click <b>One-click sync</b>: models, balance and group detection run in sequence; without a token group detection is skipped</li>
+              <li>If no group was detected, click <b>Import ratios</b> and pick the group you actually bought</li>
+              <li>For models without an official price, add one on <b>Benchmarks</b>, or load the built-in list</li>
+              <li>Run a probe on the <b>Probes</b> page so the tool knows which sites to trust</li>
+              <li>Routing picks a site automatically; you can override the order on <b>Routing</b></li>
+              <li>Copy the URL and key from <b>Gateway</b> into DSH or any OpenAI-compatible client</li>
+              <li>The language switch sits in the top right; your choice is remembered</li>
+            </ol>
+
+            <h3 class="doc-h3">Each page</h3>
+
+            <h4 class="doc-h4">Overview</h4>
+            <p>
+              A summary you can open without filling anything in.<br />
+              · <b>Headline</b> — which site to use, on which basis, and the number that matters; click the model name to switch models, use the inline bar in the sentence to switch the basis (routing is unaffected)<br />
+              · <b>Four stats</b> — sites, model supplies, comparable models, max price spread<br />
+              · <b>Needs attention</b> — sites the probes flagged, grouped by site with the reason<br />
+              · <b>Sites at a glance</b> — ranked by long-term score: green healthy, yellow watch, red unstable
+            </p>
+
+            <h4 class="doc-h4">Sites</h4>
+            <p>
+              Where you record relays and keys — and the monitor page too: balance curve, ratio changes and upstream
+              announcements on top, site cards below. One site can hold several keys.<br />
+              · <b>Name</b> — anything you like, only for your own reference<br />
+              · <b>Base URL</b> — the API endpoint the relay gave you, <b>it must end with <code>/v1</code></b>
+              (e.g. <code>https://api.example.com/v1</code>)<br />
+              · <b>Type</b> — pick "Not sure" if you do not know; it changes nothing<br />
+              · <b>Key</b> — paste the full <code>sk-...</code>; stored encrypted, only the last digits are shown
+            </p>
+            <p>Each site card has a row of buttons:</p>
+            <p>
+              · <b>One-click sync</b> — models → balance → (with a token) group detection, run in sequence; one failing
+              step does not stop the others.<br />
+              · <b>Keys</b> — expands this site's key list: add or remove keys, see the group bound to each.<br />
+              · <b>Group ratios</b> — expands the ratio rows so you can edit a ratio or restore site values.
+              See the Groups section.<br />
+              · <b>Import ratios</b> — the manual path when detection fails: list the site's groups and pick one.<br />
+              · <b>Usage check</b> — pulls the site's own recorded spend and compares it with our estimate.<br />
+              · <b>Export config</b> — generates an OpenAI-compatible snippet you can paste into a client.<br />
+              · <b>Token</b> (on the site card) — the site's login token, used to read balance, usage and groups.
+              One token per backend account; never used for chat.<br />
+              · <b>Group</b> (on the key row) — shows which group this key belongs to; click it to change.
+            </p>
+            <p>
+              <b>Getting the token</b>: log in to the site → F12 → Network → click any <code>/api/v1/</code> request →
+              copy the <code>Authorization</code> value from Request Headers (drop the <code>Bearer </code> prefix).
+              Tokens expire in 7–30 days; copy a fresh one when they do.
+            </p>
+            <p class="doc-note">
+              Credit where it is due: the site-card layout (channel cards, group chips, toolbar) is inspired by
+              <a href="https://github.com/bejix/upstream-ops" target="_blank" rel="noopener">bejix/upstream-ops</a>.
+              Only the layout is borrowed; data and interactions are implemented here.
+            </p>
+
+            <h4 class="doc-h4">Groups</h4>
+            <p>
+              A relay charges <code>model base price × group ratio</code>. A ratio of 0.1 means 90% off, 0.3 means 70% off.<br />
+              <b>A "group" is the tier you bought.</b> One site often has a dozen of them — discount pool, Pro pool,
+              enterprise channel, per-request billing, a dedicated expensive group for one model.
+              <b>The same model can differ several times over between groups.</b>
+            </p>
+            <p>
+              <b>Why you must pick it yourself?</b> Which group you are in is a commercial fact, not something the API
+              exposes. A key tells you which models you can call; it never says which tier it belongs to.
+              The tool can list every group and ratio, but the last click has to be yours.
+            </p>
+            <p>
+              <b>What happens after you click Import ratios:</b><br />
+              ① The site's groups appear, each with its ratio and how many of your models it covers; usable ones first<br />
+              ② You pick the one you bought and click Apply ratios<br />
+              ③ The group is stored on the key, ratios are written to every model below, and Pricing / Routing update<br />
+              ④ Next time the picker opens, it preselects the same group
+            </p>
+            <p>
+              Where the data comes from: with a token it reads <code>/api/v1/channels/available</code>
+              (the richest source, <b>no model plaza required</b>); without one it falls back to the model plaza.
+              If neither works it tells you why.
+            </p>
+            <p>
+              <b>Reading the group ratio rows</b>:<br />
+              · <b>From site</b> (green) — matches what the site publishes, untouched<br />
+              · <b>Custom</b> (amber) — you edited it; the site's original value is shown next to it<br />
+              · <b>Mixed</b> — models in this group no longer share one ratio (some were edited individually)<br />
+              · Editing the box sets a <b>custom ratio</b> for every model in that group<br />
+              · When a <b>Restore</b> button appears, it goes back to the site value; "Restore all to site values" does the whole site
+            </p>
+            <p>
+              Custom ratios have a real use: if the site claims 0.15 but a usage check shows you are actually paying
+              what 0.18 would cost, set 0.18 so the comparison stays honest.
+            </p>
+            <p>
+              <b>Deleting a group</b>: the trash icon on a group chip, the Delete button at the end of a group-ratio row,
+              or the delete button in the Pricing table's group column. What happens depends on where the group came from:<br />
+              · <b>A group created by “+” on the Pricing page</b> — no key backs it, so its model rows are deleted with it<br />
+              · <b>A group on a key</b> — the key stays; only the group assignment is cleared. Click “Pick group” on
+              that key to import the group again; its models and ratios come back (no manual sync needed)
+            </p>
+            <p>
+              <b>Seeing what is inside a group</b>: click a group chip on a site card (or the “N models” count in a
+              group-ratio row) and a card pops up in the middle listing every model synced under that group with
+              its <b>effective price</b> (ratio applied). Ignored models are listed and tagged “Ignored”; delisted ones
+              are not shown. Press Esc or click the backdrop to close.
+            </p>
+
+            <h4 class="doc-h4">Free</h4>
+            <p>
+              Free relay models and free agent-platform credits live on their own page —
+              <b>not part of paid comparison and not part of automatic routing</b>. The page has two tabs:
+              <b>relay free models</b> and <b>platform credits</b>.
+            </p>
+            <p>
+              <b>Relay free models</b>: models whose effective price is 0. Fingerprint / truncation / quota / score
+              expiry act as gates — anything that fails is excluded outright, so "cheap but bad" gets no slot.
+            </p>
+            <p>
+              <b>Platform credits</b>: free allowance from agent products such as WorkBuddy, CodeBuddy and ZCode.<br />
+              · <b>Connect</b> — WorkBuddy / CodeBuddy authorise once and then read credits automatically. The endpoint
+              belongs to the vendor's own IDE, so it is marked experimental: a platform update may break it, and a
+              broken reader only means no numbers, nothing else.<br />
+              · <b>Check in</b> — only platforms that implement automatic check-in show this button. It calls the real
+              endpoint and only writes the ledger on success; clicking twice the same day counts once. Manual platforms
+              and ZCode have no automatic check-in, so no button appears.<br />
+              · <b>Accounts</b> — one platform can hold several accounts; switch the active one or delete an account
+              from the card.<br />
+              · <b>Refresh / Diagnose</b> — re-read the quota, or copy the platform's raw response when a field does
+              not line up.<br />
+              · <b>Remaining</b> means what is usable this cycle, not the plan's total; reset time and one-off bonus
+              credits are reported separately.
+            </p>
+            <p>
+              The free pool is used only when you ask for it: point the client at
+              <code>http://127.0.0.1:4319/free/v1</code>, or prefix a model with <code>free/</code>.
+              When it runs dry it returns 402 — <b>it never silently falls back to paid</b>.
+            </p>
+
+            <h4 class="doc-h4">Pricing</h4>
+            <p>
+              The same model compared across sites.<br />
+              · <b>Search</b> — filter by model name; the right side shows "N / M models"<br />
+              · <b>Cache</b> — its own column: hit rate from the latest probe, "—" when never probed<br />
+              · <b>Mode</b> — "Ratio / Price": decides how this row is priced<br />
+              · <b>Input / Output</b> — in Price mode, type unit prices directly; saves on blur<br />
+              · <b>Ratio</b> — in Ratio mode: price = benchmark × ratio, no unit price needed<br />
+              · <b>+</b> — duplicates the row to price the same model in another plan (the group it creates has no key)<br />
+              · <b>Trash icon</b> — deletes the group this row belongs to (the key stays and can re-import it)<br />
+              · <b>¥/Mtok</b> — blended cost: 25% input, 75% output (the weight is adjustable next to the FX box)<br />
+              · <b>Spread</b> — how much more expensive than the cheapest
+            </p>
+            <p>
+              Mode is explicit: only the active mode's inputs are editable. Switching from Ratio to Price seeds the
+              current effective price into the inputs, so the row does not turn "unpriced" and vanish.
+            </p>
+            <p>
+              Row markers: <b>Cheapest</b> is the lowest price for that model; <b>Suspicious</b> means the probes do not
+              trust the site — the price is still shown but it is not recommended; <b>Too slow</b> means first-token
+              latency exceeded your limit. Cache hit rate has its own column; the small text under blended cost is the
+              off-peak price.
+            </p>
+            <p>
+              When a site has several groups, the same model appears on several rows, each tagged with its group.
+              Use <b>+</b> at the end of a row to add another group for that model; delete it on the Sites page
+              when you no longer need it.
+            </p>
+
+            <h4 class="doc-h4">Routing</h4>
+            <p>
+              See who routing would pick, and override it. One table per model:<br />
+              · <b>Highlighted row</b> — the site that would be picked now<br />
+              · <b>Decision basis</b> — the three-segment bar at the top (value / price / TTFT speed); pick one and the gateway follows<br />
+              · <b>Effective cost</b> — price ÷ quality, lower wins (value basis only)<br />
+              · <b>↑↓</b> — reorder the available candidates; takes effect immediately<br />
+              · <b>Back to auto</b> — clears the manual order and sorts by the current basis
+            </p>
+            <p>
+              Manual order only affects rows that are usable. Untrusted, too-slow or expired supplies sink to the
+              bottom by default and cannot be dragged up — <b>availability is a hard rule, not an opinion</b>.
+              If you do want suspicious sites to compete, turn on "Allow suspicious supplies" on the Probes page;
+              their status then reads "allowed".
+            </p>
+
+            <h4 class="doc-h4">Probes</h4>
+            <p>
+              Checks whether a site is cutting corners. Probe a single model, or all of them.<br />
+              · <b>Fingerprint</b> — demands an exact fixed output; anything else suggests the request was rerouted<br />
+              · <b>Truncation</b> — asks it to count to 120; stopping early means the upstream lowered max_tokens<br />
+              · <b>Billing</b> — prompt_tokens far beyond the actual prompt means inflated usage<br />
+              · <b>Cache</b> — sends the same long prefix twice and checks how much the second one hit (two requests)<br />
+              · <b>Self-identification</b> — asks "what model are you"; <b>recorded, never scored</b>. Models misreport
+              themselves all the time, and penalising that produces too many false positives.
+            </p>
+            <p>
+              <b>Click any row to expand it</b> — you can see how the score was computed and the raw evidence from the last probe.
+            </p>
+            <p>Settings at the top:</p>
+            <p>
+              · <b>Auto probe</b> — runs in the background on an interval. Default 1 hour; can be turned off. With many
+              models, set it longer — every probe costs a few tokens.<br />
+              · <b>Score TTL</b> — a score older than this is discarded and no longer used for routing.<br />
+              · <b>Scheduled pause</b> — add several pause windows per day (e.g. 23:00 to 07:00 — enter the later
+              time first for an overnight window). Probing stops and resumes automatically. Nobody reads scores at
+              night while the probes keep firing real requests every hour, which just burns quota. Only probing
+              pauses; monitor collection keeps running.<br />
+              · <b>TTFT limit</b> — supplies slower than this are excluded from routing. 0 means no limit.<br />
+              · <b>Allow suspicious supplies</b> — off by default. When off, sites the probes flagged
+              (fingerprint mismatch / truncated / inflated / expired score) are only a last resort; when on,
+              they compete on effective cost like everything else.
+            </p>
+            <p>
+              <b>Know the trade-off before turning it on</b>: suspicious sites still sort by price ÷ quality, so half
+              the quality doubles the cost — only a large enough discount wins. But they can genuinely return swapped
+              or truncated answers. Turn it on when saving money matters more; leave it off when trustworthy output does.
+              The TTFT limit is separate and unaffected.
+            </p>
+
+            <h4 class="doc-h4">Gateway</h4>
+            <p>
+              One endpoint in front of every site; the client only needs one key.<br />
+              · <b>URL</b> — <code>http://127.0.0.1:4319/v1</code><br />
+              · <b>Key</b> — <code>sk-mapi-...</code>; create one per client<br />
+              · <b>Monthly limit</b> — optional token cap per key; returns 429 when exceeded<br />
+              · <b>Rotate</b> — replace a leaked key without touching the other clients<br />
+              · <b>LAN</b> — to use it from a phone or tablet, flip “Gateway → LAN access”: point the client at
+              <code>http://&lt;this machine's LAN IP&gt;:4319/v1</code>; the panel itself is behind a token (“copy link with token”)
+            </p>
+            <p>
+              <b>Recent requests</b> logs every routing decision: who was chosen, how many attempts, how long it took.
+              Expand a row to see the full candidate order and the failure reasons.
+            </p>
+
+            <h4 class="doc-h4">Usage</h4>
+            <p>
+              · <b>Range</b> — 7 / 30 / 90 days<br />
+              · <b>Daily bars</b> — bar height is total tokens; hover for that day's breakdown<br />
+              · <b>By key / model / site</b> — three tables: who used it, on what, and where it actually ran
+            </p>
+            <p>
+              <b>Only requests through the gateway are counted.</b> Calls you make directly on a site, or from clients
+              that do not use the gateway, are not included.
+            </p>
+
+            <h4 class="doc-h4">Benchmarks</h4>
+            <p>
+              What ratios convert against — essentially the official price. Three sources:<br />
+              · <b>Import official prices</b> — pick a site and pull them. Uses a token to read available channels,
+              otherwise the model plaza. Only fills gaps, never overwrites<br />
+              · <b>Use this site's prices</b> — takes one site's existing prices as the baseline, for when you trust it<br />
+              · <b>Load built-in prices</b> — a bundled list; prices change often, verify before relying on it
+            </p>
+            <p>
+              You can edit prices in the table. "Off-peak in / out" is for time-of-day pricing (DeepSeek is half price
+              off-peak, for example). The Source column shows <code>reference:</code> (built-in), <code>channels:</code>
+              (available channels), <code>plaza:</code> (model plaza) or <code>imported:</code>, so you can tell where a
+              number came from.
+            </p>
+            <p>
+              <b>Which price gets imported?</b> The site's own <b>model base price</b> — the layer before the group ratio
+              is applied — otherwise ratios would be meaningless. The model plaza also exposes a field called "official
+              price", but in practice several sites fill it with one placeholder value for everything (e.g. every
+              deepseek model reporting 0.15), so the tool ignores it.
+            </p>
+            <p>
+              At the bottom of this page there is a <b>USD→CNY rate</b>: it only affects sites priced in USD.
+            </p>
+
+            <h3 class="doc-h3">How it works</h3>
+            <p>
+              The whole tool is one loop: <b>probes produce scores → scores drive routing → routing produces real traffic
+              → traffic feeds back into the scores</b>. Each step is explained below.
+            </p>
+
+            <h4 class="doc-h4">① Probes: detecting shortcuts, not measuring intelligence</h4>
+            <p>
+              Each probe sends five requests to a model, covering the most common ways a relay cuts corners.
+              It is not an MMLU-style benchmark — the same model is equally capable everywhere; what differs is
+              <b>whether the site actually delivers it</b>.
+            </p>
+
+            <h4 class="doc-h4">② Scoring: two dimensions, kept separate</h4>
+            <p>
+              <b>Availability</b> = successful probes ÷ all samples (probes and real traffic together)<br />
+              <b>Integrity</b> = fingerprint pass rate × 0.5 + not-truncated rate × 0.3 + normal billing rate × 0.2<br />
+              <b>Quality</b> = availability × integrity<br />
+              Anything below 0.8 on either dimension is marked unusable and excluded from routing.
+            </p>
+            <p>
+              Scores expire (6 hours by default). An expired score is not used — <b>stale data is more dangerous than no
+              data</b>, because it makes you think you already checked. Scheduled probing exists to keep scores fresh.
+            </p>
+
+            <h4 class="doc-h4">③ Decision: filter first, then compare price</h4>
+            <p>
+              <b>Hard constraints</b> — untrusted, too slow, expired: pushed to the back as a last resort.<br />
+              <b>Ranking (three bases)</b> — the "Decision basis" bar at the top of the Routing page decides what to sort by:
+              <b>value</b> uses <code>price ÷ quality</code>, <b>price</b> uses list price, <b>TTFT speed</b> uses first-token latency — all ascending.
+              The basis only changes who comes first, <b>never admission</b>: degraded / unstable / slow / no-usable-samples supplies stay out in every basis.
+              The headline on the Overview has its own basis (the small bar living inside the sentence: "on Value|Price|TTFT speed"): it changes how that sentence is computed, never how the gateway routes.
+            </p>
+            <p>
+              The "untrusted" part can be switched off with <b>Allow suspicious supplies</b> on the Probes page: they
+              then compete on effective cost instead of being pushed back. The TTFT limit is separate and unaffected.
+              The switch also changes what Pricing calls "cheapest" and what the Overview concludes, so recommendations
+              and real routing always use the same rule.
+            </p>
+            <p>
+              Why divide instead of weighting? Because "10% cheaper but 30% dumber" can still win a weighted sum, while
+              dividing by quality doubles the cost when quality halves — no discount can outrun that.
+              The formula is also explainable: it is "what you actually pay for one trustworthy answer".
+            </p>
+
+            <h4 class="doc-h4">④ Routing: fall through to the next site</h4>
+            <p>
+              <b>This is the gateway's core value.</b> If the first site for a model is down, the second and third are
+              tried automatically and the client never notices. The tricky part is the streaming boundary:
+              <b>the first chunk must be read and confirmed not to be an error before response headers are committed</b>.
+            </p>
+            <p>
+              · <b>Failure before the first byte</b> — silently switch, the client sees nothing<br />
+              · <b>Failure after the first byte</b> — data is already flowing; we can only end with an error, not retry<br />
+              That is why order matters: the first site must be the most likely to succeed.
+            </p>
+
+            <h4 class="doc-h4">⑤ Feedback: real traffic counts too</h4>
+            <p>
+              Probes are synthetic and cannot detect "5xx at peak hours". So every forwarded request also counts toward
+              that site's availability. A site with healthy probes but three consecutive real failures drops to 63%
+              availability, turns "unstable", and is skipped on the next route.
+            </p>
+
+            <h4 class="doc-h4">Deliberate trade-offs</h4>
+            <p>
+              <b>Latency does not participate in ranking</b> — it does not share units with price, and fudging it into a
+              score distorts things. Instead there is an optional ceiling: slower than this is excluded, simple and predictable.<br />
+              <b>Cache hit rate is shown, not priced in</b> — the benefit depends on your usage. If your prefixes never
+              repeat the hit rate is 0 and that "discount" means nothing to you.<br />
+              <b>Balance is left blank when unreadable</b> — most sites do not expose balance to API keys; the tool will
+              not guess a number.
+            </p>
+
+            <h3 class="doc-h3">FAQ</h3>
+            <p>
+              <b>Balance cannot be read?</b> Most sites do not expose a balance endpoint to API keys. Click "Token" on the
+              key row and paste a site login token, or just type the balance in.<br />
+              <b>Import ratios vs. import official prices?</b> The site page writes <b>ratios</b>; the Benchmarks page
+              writes <b>official prices</b>. Prices belong to Benchmarks, discounts belong to the site page.<br />
+              <b>Why does the same model cost different amounts in two groups?</b> That is normal. Groups sit on top of
+              different upstream channels, so both the base price and the ratio can differ. Picking the right group is
+              what makes the price meaningful.<br />
+              <b>I picked a group but the price did not change?</b> Two cases: ① the model has no benchmark price, so only
+              an absolute price can be filled (the toast says "N without benchmark"); ② the model is not in that group,
+              so it counts as unmatched.<br />
+              <b>Can I skip picking a group?</b> Yes, it falls back to the site's base price (ratio 1). That overstates the
+              cost rather than understating it, so the comparison still points the right way.<br />
+              <b>Why is a result suspicious?</b> The probe found a fingerprint mismatch, truncated output or inflated usage.
+              Expand the row on the Probes page to see the raw response.<br />
+              <b>Do I have to use the gateway?</b> No. Price comparison and probing work on their own. The gateway adds
+              automatic site selection, one key for every site, and per-client usage.<br />
+              <b>Can I run two instances?</b> No. The daemon refuses a second instance with <code>daemon.lock</code>, so two processes cannot share one data directory.
+            </p>
+
+            <h3 class="doc-h3">Where the data lives</h3>
+            <p>
+              Everything is in <code>~/.manage-api/</code> on your machine. Nothing is uploaded. Keys are stored encrypted
+              and only their last digits are shown. On startup and every day, the daemon backs up the data into
+              <code>manage-api-backups/</code> next to it (including <code>master.key</code>; 30 copies kept by default).
+              Restore <code>db.json</code> and <code>master.key</code> together; a db without its key cannot decrypt saved keys.
+            </p>
+          </div>
+
+        </section>
+      </div>
+    </main>
+  </div>
+
+  <div id="toast" class="toast" hidden></div>
+
+  <div id="help-modal" class="modal" hidden>
+    <div class="modal-backdrop" data-act="close-help"></div>
+    <div class="modal-panel help-panel">
+      <div class="modal-head">
+        <h3>使用说明</h3>
+        <div style="display:flex;gap:8px;align-items:center">
+          <a class="ghost-btn" href="/#help" target="_blank" rel="noopener" data-i18n="在新页面打开">在新页面打开</a>
+          <button class="ghost" data-act="close-help">关闭</button>
+        </div>
+      </div>
+      <div class="help-body">
+        <nav class="help-toc" id="help-toc"></nav>
+        <div class="help-content" id="help-content"></div>
+      </div>
+    </div>
+  </div>
+
+  <div id="contact-modal" class="modal" hidden>
+    <div class="modal-backdrop" data-act="close-contact"></div>
+    <div class="modal-panel" style="width:min(560px,calc(100vw - 40px))">
+      <div class="modal-head">
+        <h3>联系我们</h3>
+        <button class="ghost" data-act="close-contact">关闭</button>
+      </div>
+      <div class="modal-body">
+        <div class="contact-intro">
+          <span class="contact-logo">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 2 2 7l10 5 10-5-10-5Z" /><path d="m2 17 10 5 10-5" /><path d="m2 12 10 5 10-5" />
+            </svg>
+          </span>
+          <div>
+            <div class="contact-name">ManageAPI</div>
+            <div class="contact-tagline">管理你买的多个 AI 中转站 · 本地运行 · 数据不出本机</div>
+          </div>
+        </div>
+        <div class="contact-grid" id="contact-grid"></div>
+        <p class="contact-note">
+          遇到问题请优先看「使用说明」。想加新功能或者发现 bug，欢迎通过上面任一渠道告诉我。
+        </p>
+      </div>
+    </div>
+  </div>
+
+  <div id="group-modal" class="modal" hidden>
+    <div class="modal-backdrop" data-act="close-group-modal"></div>
+    <div class="modal-panel" style="width:min(620px,calc(100vw - 40px))">
+      <div class="modal-head">
+        <h3>选择分组</h3>
+        <button class="ghost" data-act="close-group-modal">关闭</button>
+      </div>
+      <div class="modal-body" id="group-modal-body"></div>
+    </div>
+  </div>
+
+  <div id="pf-accounts-modal" class="modal" hidden>
+    <div class="modal-backdrop" data-act="close-pf-accounts"></div>
+    <div class="modal-panel" style="width:min(560px,calc(100vw - 40px))">
+      <div class="modal-head">
+        <h3>账号</h3>
+        <button class="ghost" data-act="close-pf-accounts">关闭</button>
+      </div>
+      <div class="modal-body" id="pf-accounts-body"></div>
+    </div>
+  </div>
+
+  <div id="prov-modal" class="modal" hidden>
+    <div class="modal-backdrop" data-act="close-prov-panel"></div>
+    <div class="modal-panel" style="width:min(760px,calc(100vw - 40px))">
+      <div class="modal-head">
+        <h3 id="prov-modal-title">站点</h3>
+        <button class="ghost" data-act="close-prov-panel">关闭</button>
+      </div>
+      <div class="modal-body" id="prov-modal-body"></div>
+    </div>
+  </div>
+
+  <!-- 分组模型：点站点卡上的分组胶囊，中间弹出圆角卡片。只读展示，不改数据 -->
+  <div id="group-models" class="modal" hidden>
+    <div class="modal-backdrop" data-act="close-group-models"></div>
+    <div class="modal-panel gs-panel" role="dialog" aria-modal="true" aria-labelledby="group-models-title">
+      <div class="modal-head">
+        <div class="gs-head">
+          <span class="hint" id="group-models-site"></span>
+          <h3 id="group-models-title">分组</h3>
+        </div>
+        <button class="ghost" data-act="close-group-models">关闭</button>
+      </div>
+      <div class="modal-body gs-body" id="group-models-body"></div>
+    </div>
+  </div>
+
+  <!-- 详细用量：每次请求的 token / 缓存 / 首字 / 生成速度。只读，数据来自网关自己的记账 -->
+  <div id="usage-detail" class="modal" hidden>
+    <div class="modal-backdrop" data-act="close-usage-detail"></div>
+    <div class="modal-panel ud-panel" role="dialog" aria-modal="true" aria-labelledby="usage-detail-title">
+      <div class="modal-head">
+        <div class="gs-head">
+          <span class="hint" id="usage-detail-sub"></span>
+          <h3 id="usage-detail-title">详细用量</h3>
+        </div>
+        <button class="ghost" data-act="close-usage-detail">关闭</button>
+      </div>
+      <div class="modal-body gs-body" id="usage-detail-body"></div>
+    </div>
+  </div>
+
+  <div id="login-modal" class="modal" hidden>
+    <div class="modal-backdrop" data-act="close-login"></div>
+    <div class="modal-panel" style="width:min(560px,calc(100vw - 40px))">
+      <div class="modal-head">
+        <h3 id="login-modal-title">账号登录</h3>
+        <button class="ghost" data-act="close-login">关闭</button>
+      </div>
+      <div class="modal-body">
+        <div id="token-session-summary" class="hint" style="margin-bottom:8px"></div>
+        <div id="token-renew-result" class="hint" role="status" hidden style="margin-bottom:16px"></div>
+        <div id="token-login-error" role="alert" hidden style="padding:12px;border:1px solid var(--warn);border-radius:8px;margin-bottom:16px;line-height:1.7"></div>
+        <form id="form-import-session" class="grid" style="grid-template-columns:1fr;margin-bottom:20px;padding-bottom:16px;border-bottom:1px solid var(--border)">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:12px"><b>官网验证后导入 · Sub2API</b><a id="browser-login-site-link" class="ghost-btn" target="_blank" rel="noreferrer">打开站点后台 ↗</a></div>
+          <p class="hint" style="margin:0">站点要求人机验证时，先在官网正常登录，再粘贴访问令牌或登录响应 JSON。含刷新令牌时可启用官方续期；只有访问令牌时，到期后需要重新导入。</p>
+          <details class="hint"><summary>如何取得登录响应</summary><ol><li>点击下方「打开站点后台」，在官网打开开发者工具 → 网络（Network）。</li><li>正常登录并完成人机验证，选中 auth/login 请求。</li><li>在响应（Response）中复制包含 access_token 的 JSON，粘贴到下方。也可只粘贴访问令牌。</li></ol><p>凭据等同账号访问权限，只粘贴到本机表单，不要发到聊天或公开分享。</p></details>
+          <label>访问令牌或登录响应 JSON<textarea name="session" rows="3" maxlength="65536" required autocomplete="off" spellcheck="false" placeholder="粘贴 access_token，或包含 access_token / refresh_token 的 JSON"></textarea></label>
+          <button type="submit">验证并导入登录凭据</button>
+        </form>
+        <div id="legacy-token-options" class="grid" style="grid-template-columns:1fr;margin-bottom:20px;padding-bottom:16px;border-bottom:1px solid var(--border)">
+          <b>获取长期网站令牌</b>
+          <p class="hint" style="margin:0">旧版 OneAPI / NewAPI 可通过官方接口生成无固定到期日的管理令牌。生成会使这个账号的旧管理令牌失效。新版 NewAPI 请到后台「个人访问令牌」完成安全验证，选择不过期后导入；站点未提供该选项时，以站点规则为准。</p>
+          <div style="display:flex;flex-wrap:wrap;gap:8px">
+            <button type="button" data-act="get-long-token">生成长期令牌（旧版）</button>
+            <button type="button" class="ghost" data-act="import-long-token">导入后台令牌</button>
+            <a id="token-site-link" class="ghost-btn" target="_blank" rel="noreferrer">打开站点后台 ↗</a>
+          </div>
+        </div>
+        <form id="form-login" class="grid" style="grid-template-columns:1fr">
+          <b>账号登录 · 自动续期</b>
+          <p class="hint" style="margin:0 0 8px">Sub2API 优先用官方刷新令牌续期，刷新失效后再重新登录；其他站点在过期后自动重登。有效期由站点决定。凭据加密保存在本机，仅发送到该站点完成登录。</p>
+          <label>账号（邮箱或用户名）
+            <input name="user" required autocomplete="off" />
+          </label>
+          <label>密码
+            <input name="password" type="password" required autocomplete="off" />
+          </label>
+          <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:4px">
+            <button type="button" class="ghost" data-act="close-login">取消</button>
+            <button type="button" class="ghost" data-act="test-renew" title="只测刷新令牌，不触发账号登录，也不会撞人机验证">测试续期</button>
+            <button type="button" class="ghost" data-act="renew-site-token">立即续期</button>
+            <button type="submit" class="primary">登录并启用续期</button>
+          </div>
+        </form>
+      </div>
+    </div>
+  </div>
+
+  <div id="add-provider-modal" class="modal" hidden>
+    <div class="modal-backdrop" data-act="close-add-provider"></div>
+    <div class="modal-panel" style="width:min(680px,calc(100vw - 40px))">
+      <div class="modal-head">
+        <h3>新增站点</h3>
+        <button class="ghost" data-act="close-add-provider">关闭</button>
+      </div>
+      <div class="modal-body" id="add-provider-body"></div>
+    </div>
+  </div>
+
+  <template id="tpl-add-provider">
+    <form class="card form-card" id="form-add-provider">
+      <h3>添加站点</h3>
+      <div class="grid">
+        <label>常用站点
+          <select name="preset" id="preset-site">
+            <option value="">（手动填写）</option>
+          </select>
+        </label>
+        <label>名称<input name="name" placeholder="例如：XX 中转站" required /></label>
+        <label>网站地址<input name="siteUrl" placeholder="https://example.com（要打开的后台首页）" required /></label>
+        <label>API 端点（可留空）<input name="apiBase" placeholder="https://api.example.com/v1" /></label>
+        <label>类型
+          <select name="kind">
+            <option value="unknown">不确定</option>
+            <option value="one-api">one-api</option>
+            <option value="new-api">new-api</option>
+          </select>
+        </label>
+        <label>备注<input name="note" placeholder="可选" /></label>
+      </div>
+      <div class="form-actions">
+        <button type="submit" class="primary">添加</button>
+      </div>
+    </form>
+  </template>
+
+  <script type="module" src="/app.js"></script>
+</body>
+</html>

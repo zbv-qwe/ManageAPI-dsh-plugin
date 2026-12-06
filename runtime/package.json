@@ -1,0 +1,6 @@
+{
+  "name": "manage-api-runtime",
+  "private": true,
+  "version": "0.12.1",
+  "type": "module"
+}
