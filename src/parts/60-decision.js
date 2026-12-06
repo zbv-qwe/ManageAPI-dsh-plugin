@@ -181,15 +181,14 @@ function decisionRow(candidate, index, decision, ctx) {
       'td',
       null,
       candidate.group
-        ? h(
-            'span',
-            {
-              key: 'g',
-              className: 'badge ' + (typeof pricingGroupChipClass === 'function' ? pricingGroupChipClass(ctx.freeMap, candidate.providerId, candidate.group) : ''),
-              title: candidateGroupAlias ? '原名：' + candidate.group : candidate.group,
-            },
-            candidateGroupAlias || candidate.group,
-          )
+        ? h(GroupChip, {
+            key: 'g',
+            className: 'badge ' + (typeof pricingGroupChipClass === 'function' ? pricingGroupChipClass(ctx.freeMap, candidate.providerId, candidate.group) : ''),
+            providerId: candidate.providerId,
+            group: candidate.group,
+            alias: candidateGroupAlias,
+            ctx: ctx,
+          })
         : h('span', { style: { color: 'var(--faint)' } }, '默认'),
     ),
     h(
@@ -345,7 +344,14 @@ function decisionSummaryRow(decision, ctx, isCollapsed) {
         { className: 'simple-where' },
         chosen ? (chosen.providerName || '—') : '没有可用供给',
         chosen && chosen.group
-          ? h('span', { className: 'badge ' + chipClass, title: chosenGroupAlias ? '原名：' + chosen.group : chosen.group }, chosenGroupAlias || chosen.group)
+          ? h(GroupChip, {
+              key: 'g',
+              className: 'badge ' + chipClass,
+              providerId: chosen.providerId,
+              group: chosen.group,
+              alias: chosenGroupAlias,
+              ctx: ctx,
+            })
           : null,
       ),
     ),
@@ -699,6 +705,7 @@ function DecisionView(props) {
         move: moveCandidate, reset: saveOrder,
         // 分组别名要按 providerId+原始 group 查（决策行里只有这两把钥匙），所以整份 offers 进 ctx
         offers: offers,
+        notify: function (text) { setMsg({ kind: 'ok', text: text }) },
         offersById: offersById, priceEdit: priceEdit, setPriceEdit: setPriceEdit, savePrice: savePrice,
         setPendingPrice: function (patch) { pendingPriceRef.current = Object.assign({}, pendingPriceRef.current || {}, patch || {}) },
         getPendingPrice: function () { return pendingPriceRef.current || {} },

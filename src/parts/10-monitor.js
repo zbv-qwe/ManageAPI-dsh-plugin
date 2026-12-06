@@ -1824,6 +1824,97 @@ function groupAliasRequest(providerId, group, raw) {
   }
 }
 
+/**
+ * 分组 chip（就地改名）：显示 groupAlias || group，**悬停才露出铅笔**，点铅笔变输入框，
+ * Enter / 失焦保存，留空恢复原名。
+ *
+ * 只改显示文案（settings.groupAliases）；提交的 `group` 永远是站点原名 —— 判档、决策打分、
+ * 比价、expose 规则、倍率这些内部键一个都不吃别名。铅笔是 chip 里的一个字符，不撑行高；
+ * 放在 <button>/<label> 里时靠 stopPropagation 避免顺手触发展开或勾选。
+ */
+function GroupChip(props) {
+  var offer = props.offer || {}
+  var providerId = String(props.providerId || offer.providerId || '')
+  var group = props.group === undefined ? String(offer.group || '') : String(props.group || '')
+  var alias = props.alias === undefined ? groupAliasOf(offer) : String(props.alias || '')
+  var ctx = props.ctx || {}
+  var editable = props.editable !== false && providerId !== '' && group !== ''
+  var label = alias || group || String(props.fallback || '')
+  var hoverPair = React.useState(false)
+  var hover = hoverPair[0]
+  var setHover = hoverPair[1]
+  var editPair = React.useState(false)
+  var editing = editPair[0]
+  var setEditing = editPair[1]
+
+  // chip 经常嵌在可点的整行/勾选 label 里：事件必须止在自己身上
+  function stop(event) {
+    if (event && typeof event.stopPropagation === 'function') event.stopPropagation()
+  }
+
+  function commit(event) {
+    if (!editing) return
+    var req = groupAliasRequest(providerId, group, event.target.value)
+    var next = req.body.alias
+    setEditing(false)
+    if ((next || '') === alias) return
+    writeOp(req.method, req.path, req.body).then(function (res) {
+      var say = typeof ctx.notify === 'function' ? ctx.notify : function () {}
+      if (res && res.ok) {
+        say(next
+          ? '已改名：' + next + '（原名 ' + (group || '未指定分组') + '）'
+          : '已恢复原名：' + (group || '未指定分组'))
+      } else {
+        var err = res && res.error
+        say('改名失败：' + (err && typeof err === 'object' && err.message ? err.message : String(err || '未知错误')))
+      }
+      // 成功要刷同页其它位置的 chip，失败要把输入框打回真实值
+      if (typeof ctx.reload === 'function') ctx.reload()
+    })
+  }
+
+  if (editing) {
+    return h('input', {
+      key: 'gr-edit',
+      type: 'text',
+      autoFocus: true,
+      defaultValue: alias,
+      placeholder: group || '分组名',
+      title: '改名（只改显示，不改站点数据；留空恢复原名）',
+      style: { width: '120px' },
+      onClick: stop,
+      onMouseDown: stop,
+      onKeyDown: function (event) {
+        stop(event)
+        if (event.key === 'Enter') commit(event)
+        else if (event.key === 'Escape') setEditing(false)
+      },
+      onBlur: commit,
+    })
+  }
+
+  return h(
+    'span',
+    {
+      key: 'gr',
+      className: props.className === undefined ? 'badge' : props.className,
+      title: alias ? '原名：' + (group || '未指定分组') : (props.title || group),
+      onMouseEnter: function () { setHover(true) },
+      onMouseLeave: function () { setHover(false) },
+    },
+    label || '未指定分组',
+    hover && editable
+      ? h('span', {
+          key: 'pencil',
+          role: 'button',
+          title: '改名（留空恢复原名 ' + (group || '—') + '）',
+          onClick: function (event) { stop(event); setEditing(true) },
+          onMouseDown: stop,
+        }, ' ✎')
+      : null,
+  )
+}
+
 function monitorGroupRow(st, providerId, ctx) {
   var inputKey = providerId + ':gr:' + st.name + ':' + (st.uniform === '' ? '' : st.uniform)
   // 分组别名：改的只是显示文案（settings.groupAliases），站点原名永远是 key。
@@ -2027,8 +2118,12 @@ function MonitorGroupPickPane(props) {
                 onClick: function () { setSelected(g.name) },
               },
                 h('input', { type: 'radio', name: 'pick-group-' + providerId, checked: selected === g.name, onChange: function () { setSelected(g.name) } }),
-                h('span', { title: groupAliasAt(pickAliasIndex, providerId, g.name) ? '原名：' + (g.name || '未指定分组') : (g.name || '未指定分组') },
-                  groupAliasAt(pickAliasIndex, providerId, g.name) || g.name || '未指定分组'),
+                h(GroupChip, {
+                  providerId: providerId,
+                  group: g.name || '',
+                  alias: groupAliasAt(pickAliasIndex, providerId, g.name),
+                  ctx: ctx,
+                }),
                 g.isCurrent ? h('span', { className: 'badge ok' }, '当前') : null,
                 h('span', { className: 'grow' }),
                 h('span', { className: 'hint', style: { margin: 0 } }, (g.rate === null || g.rate === undefined ? '÷' : '×' + Number(g.rate).toFixed(2)) + ' · ' + g.modelCount + ' 个模型'))

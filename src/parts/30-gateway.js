@@ -1077,7 +1077,14 @@
                 'label',
                 { className: 'gw-expose-node is-group' + (groupOn ? ' is-on' : ''), title: '整分组 ' + (site.name || site.id) + ' / ' + (group.name || '默认') },
                 h('input', { type: 'checkbox', checked: groupOn, disabled: busy, onChange: function () { toggle('groups', groupKey) } }),
-                h('span', { className: 'gw-expose-node-name' }, group.name || '默认'),
+                h(GroupChip, {
+                  className: 'gw-expose-node-name',
+                  providerId: site.id,
+                  group: group.name || '',
+                  alias: groupAliasAt(props.aliasIndex, site.id, group.name || ''),
+                  fallback: '默认',
+                  ctx: { notify: function (text) { setMsg({ kind: 'ok', text: text }) }, reload: reload },
+                }),
               ),
               modelItems.length ? h('div', { className: 'gw-scope-items' }, modelItems) : null,
             )
@@ -1498,6 +1505,72 @@
       )
     }
 
+    /**
+     * 原生 provider 状态行。
+     *
+     * 这一条 provider 是宿主 llm-pi-ai 里的原生条目（设置→模型里能直接编辑上下文窗口 /
+     * 最大输出 / 输入模态 / 推理档位）；清单是网关 `/v1/models` 的副本，会漂移，所以给一个
+     * 「立即同步」。同步只补新、删旧，**用户在 DSH 里手改过的能力字段一律保留**。
+     */
+    function GatewayNativeProviderRow(props) {
+      var reload = props.reload || function () {}
+      var dataPair = React.useState(null)
+      var data = dataPair[0]
+      var setData = dataPair[1]
+      var busyPair = React.useState(false)
+      var busy = busyPair[0]
+      var setBusy = busyPair[1]
+      var msgPair = React.useState('')
+      var msg = msgPair[0]
+      var setMsg = msgPair[1]
+
+      React.useEffect(function () {
+        var alive = true
+        fetchJson('native-provider').then(function (res) {
+          if (alive) setData(res && res.ok ? res : null)
+        })
+        return function () { alive = false }
+      }, [])
+
+      function sync() {
+        if (busy) return
+        setBusy(true)
+        setMsg('')
+        fetchJson('native-provider/sync', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: '{}',
+        }).then(function (res) {
+          setBusy(false)
+          var body = (res && res.body) || {}
+          var result = body.result || {}
+          setData({ ok: true, enabled: body.enabled !== false, provider: body.provider || null })
+          setMsg(res && res.ok
+            ? '已同步 ' + (result.models || (body.provider && body.provider.models) || 0) + ' 个模型'
+            : '同步失败：' + ((res && res.error) || result.error || '未知错误'))
+          reload()
+        })
+      }
+
+      var provider = (data && data.provider) || null
+      var enabled = data ? data.enabled !== false : true
+      var state = provider ? String(provider.state || 'idle') : 'idle'
+      var label
+      if (!enabled || state === 'manual') label = '已关闭，profile 里那块你自己管'
+      else if (state === 'synced') label = '已同步 ' + (provider.models || 0) + ' 个模型'
+      else if (state === 'deferred') label = '等宿主空闲再写（HMR 占用中）'
+      else if (state === 'no-key') label = '未同步：网关里没有启用的 Key'
+      else if (state === 'failed' || state === 'unavailable') label = '未同步：' + (provider.error || '未知原因')
+      else label = '还没同步（等 daemon 就绪）'
+
+      return h('div', { className: 'gw-native-provider' },
+        h('span', { className: 'hint', style: { margin: 0 } }, '原生 provider（设置→模型里那一行）：'),
+        h('b', null, label),
+        msg ? h('span', { className: 'hint', style: { margin: 0 } }, msg) : null,
+        h('span', { className: 'grow' }),
+        h('button', { type: 'button', className: 'ghost tiny', disabled: busy, onClick: sync }, busy ? '同步中…' : '立即同步'))
+    }
+
     function GatewayView(props) {
       var env = gatewayEnv(props)
       var state = env.state || {}
@@ -1571,8 +1644,9 @@
           h('div', { className: 'view-actions' }, h('button', { className: 'ghost', onClick: reload }, '刷新')),
         ),
         h(GatewayStatusBar, { gateway: gateway, baseUrl: baseUrl, reload: reload }),
+        h(GatewayNativeProviderRow, { reload: reload }),
         h(GatewayKeysCard, { gateway: gateway, reload: reload }),
-        h(GatewayExposeCard, { gateway: gateway, reload: reload }),
+        h(GatewayExposeCard, { gateway: gateway, reload: reload, aliasIndex: groupAliasIndex(offers) }),
         h(
           'div',
           { className: 'card gw-ops' },

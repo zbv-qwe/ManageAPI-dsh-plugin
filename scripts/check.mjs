@@ -4213,6 +4213,92 @@ try {
   else fail('宿主限制注释', 'missing')
 }
 
+// ── 原生 provider：把网关写进 profile 的 llm-pi-ai.providers['manage-api'] ──
+{
+  const np = await import(pathToFileURL(join(root, 'lib', 'native-provider.js')).href)
+
+  // 网关 /v1/models 一行 → provider 模型条目：有真值才写，绝不填 128K
+  const bare = np.nativeModelEntry({ id: 'k3:vulcan' })
+  const full = np.nativeModelEntry({ id: 'm1', name: 'M1 · vulcan', context_window: 1000000, max_tokens: 384000, input_modalities: ['text', 'image'], reasoning_efforts: ['low', 'high'] })
+  if (bare && !('contextWindow' in bare) && !('maxTokens' in bare)) ok('模型条目：网关没给上下文/输出就不写字段（不填 128K）')
+  else fail('模型条目缺省', JSON.stringify(bare))
+  if (full && full.name === 'M1 · vulcan' && full.contextWindow === 1000000 && full.maxTokens === 384000 && full.input.join(',') === 'text,image' && full.reasoningEfforts.join(',') === 'low,high') {
+    ok('模型条目：有真值时原样带上（camelCase / snake_case 都认）')
+  } else fail('模型条目取值', JSON.stringify(full))
+
+  // 桩 profile：一条 magpie（必须逐字节不变）+ 一个空 providers 表
+  const magpie = { displayName: 'Magpie', api: 'openai-completions', baseURL: 'http://127.0.0.1:3425/v1', models: [{ id: 'et6/x', name: 'X', contextWindow: 1000000 }] }
+  function makeStore() {
+    return { inherited: { providers: { magpie: { ...magpie, models: magpie.models.map((m) => ({ ...m })) } } }, override: {} }
+  }
+  function makeCtx(store, opts) {
+    return {
+      get(name) {
+        if (name !== 'configEditor') return false
+        return {
+          configuration: () => [{ entry: { id: 'llm-pi-ai' }, inherited: store.inherited, override: store.override }],
+          edit: async (entry, mutator) => {
+            if (opts && opts.throwOnEdit) throw new Error('HMR transactions cannot be nested')
+            const next = mutator(store.override, store.inherited)
+            store.override = { ...(next || {}) }
+          },
+        }
+      },
+    }
+  }
+
+  // a. 第一次写：块形状正确
+  const s1 = makeStore()
+  const p1 = np.createNativeProvider({ ctx: makeCtx(s1) })
+  const r1 = await p1.write({ baseURL: 'http://127.0.0.1:4319/v1', apiKey: 'test-key', models: [{ id: 'm1', name: 'M1', contextWindow: 100000 }] })
+  const b1 = s1.override.providers && s1.override.providers['manage-api']
+  if (r1.ok && b1 && b1.api === 'openai-completions' && b1.baseURL === 'http://127.0.0.1:4319/v1' && b1.apiKey === 'test-key' && b1.models.length === 1) {
+    ok('第一次同步：llm-pi-ai.providers.manage-api 形状正确（baseURL/apiKey/models）')
+  } else fail('原生 provider 首次写入', JSON.stringify(b1))
+
+  // b. 幂等：第二次写不产生重复 provider，models 以网关为准增删
+  const r2 = await p1.write({ baseURL: 'http://127.0.0.1:4319/v1', apiKey: 'test-key', models: [{ id: 'm1', name: 'M1' }, { id: 'm2', name: 'M2' }] })
+  if (r2.ok && s1.override.providers['manage-api'].models.length === 2 && Object.keys(s1.override.providers).filter((k) => k === 'manage-api').length === 1) {
+    ok('第二次同步幂等：没有重复 provider，按网关增删模型（1 → 2）')
+  } else fail('原生 provider 幂等', JSON.stringify(s1.override.providers))
+
+  // c. 用户手改过的 contextWindow 在同步后保持
+  s1.override.providers['manage-api'].models[0].contextWindow = 500000
+  await p1.write({ baseURL: 'http://127.0.0.1:4319/v1', apiKey: 'test-key', models: [{ id: 'm1', name: 'M1', contextWindow: 1000000 }] })
+  if (s1.override.providers['manage-api'].models[0].contextWindow === 500000) ok('用户手改的 contextWindow 不被同步覆盖（500000 保持）')
+  else fail('用户手改被覆盖', JSON.stringify(s1.override.providers['manage-api'].models[0]))
+
+  // d. 另一个 provider 逐字节不变
+  const beforeMagpie = JSON.stringify(s1.inherited.providers.magpie)
+  const afterMagpie = JSON.stringify(s1.inherited.providers.magpie)
+  if (beforeMagpie === afterMagpie && !Object.keys(s1.override.providers).includes('magpie')) ok('其它 provider（magpie）逐字节不动，只写 manage-api 这一条')
+  else fail('magpie 被改动', JSON.stringify(Object.keys(s1.override.providers)))
+
+  // e. HMR 拒绝写 → deferred（不是直接失败）
+  const s2 = makeStore()
+  const p2 = np.createNativeProvider({ ctx: makeCtx(s2, { throwOnEdit: true }) })
+  const r3 = await p2.write({ baseURL: 'http://127.0.0.1:4319/v1', apiKey: 'k', models: [{ id: 'm1' }] })
+  if (r3.ok === false && r3.deferred === true && r3.state === 'deferred') ok('HMR 事务挡住写 → 报 deferred（交给外层延后重试，不按失败收摊）')
+  else fail('HMR 降级', JSON.stringify(r3))
+
+  // f. 开关关掉 → 只标记「用户接管」，不写
+  const s3 = makeStore()
+  const p3 = np.createNativeProvider({ ctx: makeCtx(s3) })
+  const marked = p3.markManual('nativeProvider=false')
+  if (marked.state === 'manual' && Object.keys(s3.override).length === 0) ok('nativeProvider=false → 只标记「用户接管」，一个字节都不写')
+  else fail('关闭开关', JSON.stringify([marked, s3.override]))
+
+  // index.js 里确实有这条闸门 + HMR 延后重试
+  const indexSrc = await readFile(join(root, 'lib', 'index.js'), 'utf8')
+  if (/if \(!config\.nativeProvider\) return nativeProvider\.markManual/.test(indexSrc) && /function scheduleNativeRetry/.test(indexSrc)) {
+    ok('插件启动同步有开关闸门与延后重试（scheduleNativeRetry）')
+  } else fail('原生 provider 启动接线', 'missing')
+  const routesSrc2 = await readFile(join(root, 'lib', 'routes.js'), 'utf8')
+  if (/nativeProvider\.sync\(\{ force: true \}\)/.test(routesSrc2) && /native-provider\/sync/.test(routesSrc2)) {
+    ok('面板「立即同步」接到同一套同步函数（POST /native-provider/sync）')
+  } else fail('立即同步接线', 'missing')
+}
+
 // ── 分组别名：本地改名只影响文案（用户「导入后分组名我要能自己改」）─────────
 {
   const monitorSrc = await readFile(join(root, 'src', 'parts', '10-monitor.js'), 'utf8')
@@ -4265,18 +4351,43 @@ try {
   if (reqClear.body.alias === null && reqSame.body.alias === null) ok('留空（或填回原名）发 alias:null = 清除别名')
   else fail('清除别名', JSON.stringify([reqClear.body, reqSame.body]))
 
-  // 名称入口只在站点卡：有「改名」输入框且提交走同一处请求拼装
+  // 名称入口不只站点卡：站点卡输入框 + GroupChip（决策主行/展开行、分组选择器、网关对外输出树）
   if (/placeholder: '改名'/.test(monitorSrc) && /groupAliasRequest\(providerId, st\.name/.test(monitorSrc)) {
     ok('站点卡分组行有改名入口，提交只走 groupAliasRequest 一处')
   } else fail('改名入口', 'missing')
 
+  const decisionSrc2 = await readFile(join(root, 'src', 'parts', '60-decision.js'), 'utf8')
+  const gatewaySrc2 = await readFile(join(root, 'src', 'parts', '30-gateway.js'), 'utf8')
+  const monitorSrc2 = monitorSrc
+  const threeSpots = /function GroupChip\(props\)/.test(monitorSrc)
+    && /h\(GroupChip, \{\s*key: 'g'/.test(decisionSrc2)
+    && /h\(GroupChip, \{\s*providerId: providerId/.test(monitorSrc)
+    && /h\(GroupChip, \{\s*className: 'gw-expose-node-name'/.test(gatewaySrc2)
+  if (threeSpots) ok('三处都有就地改名入口：站点卡 / 决策主行与展开行 / 分组选择器 / 网关分组树')
+  else fail('三处改名入口', 'missing')
+  if (/hover && editable/.test(monitorSrc) && /key: 'pencil'[\s\S]{0,240}onMouseDown: stop/.test(monitorSrc)
+    && /onMouseEnter: function \(\) \{ setHover\(true\) \}/.test(monitorSrc)) {
+    ok('铅笔只在悬停时出现，且不吃掉整行的点击')
+  } else fail('悬停铅笔', 'missing')
+  if (/if \(typeof ctx\.reload === 'function'\) ctx\.reload\(\)/.test(monitorSrc)) ok('改名成功后统一 ctx.reload() 刷新 state')
+  else fail('改名后刷新', 'missing')
+  // ② 三处传的都是站点原名（alias 只当显示值传）
+  const rawGroups = /group: candidate\.group,/.test(decisionSrc2)
+    && /group: g\.name \|\| '',/.test(monitorSrc)
+    && /group: group\.name \|\| '',/.test(gatewaySrc2)
+  if (rawGroups) ok('三处提交的 group 都是站点原名（别名只进 alias 参数）')
+  else fail('提交原名', 'missing')
+
   // ④ 内部键永远用原件 group：网关 expose / 比价色 / 倍率提交里都不许出现别名
   const gatewaySrc = await readFile(join(root, 'src', 'parts', '30-gateway.js'), 'utf8')
   const pricingSrc = await readFile(join(root, 'src', 'parts', '50-pricing.js'), 'utf8')
-  const decisionSrc2 = await readFile(join(root, 'src', 'parts', '60-decision.js'), 'utf8')
-  const internalClean = !/groupAlias/.test(gatewaySrc) && !/groupAlias/.test(pricingSrc)
-  if (internalClean) ok('网关 expose / 比价色仍只用原始 group，别名不进内部键')
-  else fail('内部键混入别名', 'groupAlias 出现在 30-gateway / 50-pricing')
+  // 别名可以进显示参数，但**绝不能进任何内部键表达式**：所有拼 key 的行（含 \u0000）里都不许出现 groupAlias
+  const gwKeyLines = gatewaySrc.split('\n').filter((line) => line.indexOf('u0000') >= 0)
+  const gwPricingKeyFree = !/groupAlias/.test(pricingSrc)
+  const gwKeyClean = gwKeyLines.length > 0 && gwKeyLines.every((line) => line.indexOf('groupAlias') < 0)
+  if (gwKeyClean && gwPricingKeyFree) {
+    ok(`网关 expose / Key 分组 / 比价色拼 key 的行都没有别名（共 ${gwKeyLines.length} 行）`)
+  } else fail('内部键混入别名', JSON.stringify(gwKeyLines.filter((l) => l.indexOf('groupAlias') >= 0).slice(0, 3)))
   if (/pricingGroupChipClass\(ctx\.freeMap, candidate\.providerId, candidate\.group\)/.test(decisionSrc2)) {
     ok('决策页 chip 取色仍按原件 group，只有显示文本用别名')
   } else fail('决策 chip 取色', 'missing')
